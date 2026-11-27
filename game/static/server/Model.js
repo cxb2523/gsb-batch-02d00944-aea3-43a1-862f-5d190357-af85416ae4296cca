@@ -1,5 +1,25 @@
 'use strict';
 
+const SQUARE_SIZE = 50;
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Safely resolves the map square that contains the given world position.
+ * Returns null instead of throwing when the position is outside of the map.
+ */
+function getSquareAt(mapSquares, x, y) {
+  if (!isFinite(x) || !isFinite(y)) return null;
+  const column = Math.floor(x / SQUARE_SIZE);
+  const row = Math.floor(y / SQUARE_SIZE);
+  if (row < 0 || row >= mapSquares.length) return null;
+  const mapRow = mapSquares[row];
+  if (!mapRow || column < 0 || column >= mapRow.length) return null;
+  return mapRow[column];
+}
+
 class Terrain {
   constructor(speedArg, typeArg, damageArg, isPassableArg) {
     this.speed = speedArg;
@@ -30,6 +50,7 @@ class Map {
     this.square = [];
     this.heightInSquares = 100;
     this.widthInSquares = 100;
+    this.squareSize = SQUARE_SIZE;
     for (let i = 0; i < this.heightInSquares; i++) {
       this.square[i] = [];
       for (let j = 0; j < this.widthInSquares; j++) {
@@ -64,6 +85,65 @@ class Map {
 
   }
 
+  /**
+   * Returns the terrain square containing the given world position,
+   * or null when the position is outside of the map.
+   */
+  squareAtWorld(x, y) {
+    return getSquareAt(this.square, x, y);
+  }
+
+  /** Whether the world position exists on the map and can be walked on. */
+  isPassableWorld(x, y) {
+    const square = this.squareAtWorld(x, y);
+    return !!square && !!square.isPassable;
+  }
+
+  /**
+   * Finds a position close to (x, y) that is guaranteed to be inside the map
+   * and on a passable square. Used for item drops so weapons never end up
+   * inside a wall or outside of the map.
+   */
+  findFreePosition(x, y) {
+    const worldWidth = this.widthInSquares * this.squareSize;
+    const worldHeight = this.heightInSquares * this.squareSize;
+    const safeX = isFinite(x) ? x : 0;
+    const safeY = isFinite(y) ? y : 0;
+    const startX = clamp(Math.floor(safeX / this.squareSize), 0, this.widthInSquares - 1);
+    const startY = clamp(Math.floor(safeY / this.squareSize), 0, this.heightInSquares - 1);
+
+    if (this.square[startY][startX].isPassable) {
+      return {
+        x: clamp(safeX, 0.5, worldWidth - 0.5),
+        y: clamp(safeY, 0.5, worldHeight - 0.5)
+      };
+    }
+
+    const maxRadius = Math.max(this.widthInSquares, this.heightInSquares);
+    for (let radius = 1; radius <= maxRadius; radius++) {
+      let best = null;
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+          const sx = startX + dx;
+          const sy = startY + dy;
+          if (sx < 0 || sx >= this.widthInSquares || sy < 0 || sy >= this.heightInSquares) continue;
+          if (!this.square[sy][sx].isPassable) continue;
+          const distance = dx * dx + dy * dy;
+          if (!best || distance < best.distance) {
+            best = { sx: sx, sy: sy, distance: distance };
+          }
+        }
+      }
+      if (best) {
+        return {
+          x: best.sx * this.squareSize + this.squareSize / 2,
+          y: best.sy * this.squareSize + this.squareSize / 2
+        };
+      }
+    }
+    return null;
+  }
 
   createArea(center, size, randomness, type) { ///using a DFS algorithm
     let queue = [];
@@ -182,23 +262,38 @@ class Player {
     this.killedBy = "notAPlayer";
   }
 
-  pickUpItem(item, items) {
+  pickUpItem(item, items, map) {
     if (!(this.weapon instanceof Pistol))
-      this.dropItem(items);
+      this.dropItem(items, map);
     this.weapon = item;
   }
 
-  dropItem(items){
-
+  /**
+   * Drops the current weapon near the player. Weapons are never dropped on a
+   * wall / edge square or outside of the map: the closest passable location is
+   * used instead. Pistols are only dropped when `forceDrop` is set (death).
+   */
+  dropItem(items, map, forceDrop){
+    if (!this.weapon || !items)
+      return;
     let dirX = -1;
     if(Math.random()>0.5)
       dirX = 1;
     let dirY = -1;
     if(Math.random()>0.5)
       dirY = 1;
-    this.weapon.x=this.x + 100*dirX;
-    this.weapon.y=this.y + 100*dirY;
-    if (!(this.weapon instanceof Pistol))
+    let dropX = this.x + 100*dirX;
+    let dropY = this.y + 100*dirY;
+    if (map && typeof map.findFreePosition === 'function') {
+      const spot = map.findFreePosition(dropX, dropY);
+      if (spot) {
+        dropX = spot.x;
+        dropY = spot.y;
+      }
+    }
+    this.weapon.x = dropX;
+    this.weapon.y = dropY;
+    if (forceDrop || !(this.weapon instanceof Pistol))
       items.push(this.weapon);
   }
 
@@ -225,10 +320,12 @@ class BulletPhysics {
 
   update(map) {
     for (let i=0; i<this.bullets.length; i++){
-      this.bullets[i].x += this.bullets[i].speed * Math.cos(this.bullets[i].direction);
-      this.bullets[i].y += this.bullets[i].speed * Math.sin(this.bullets[i].direction);
-      this.bullets[i].distanceTraveled += this.bullets[i].speed;
-      if(!map.square[Math.floor((this.bullets[i].y)/50)][Math.floor((this.bullets[i].x)/50)].isPassable) {
+      let bullet = this.bullets[i];
+      bullet.x += bullet.speed * Math.cos(bullet.direction);
+      bullet.y += bullet.speed * Math.sin(bullet.direction);
+      bullet.distanceTraveled += bullet.speed;
+      let square = getSquareAt(map.square, bullet.x, bullet.y);
+      if(!square || !square.isPassable) {
         this.bullets.splice(i,1);
         i--;
       }
@@ -251,13 +348,20 @@ class BulletPhysics {
     for (let id in players)
     {
       let player=players[id];
+      if (!player || player.health <= 0)
+        continue;
       for (let i=0; i<this.bullets.length; i++) {
         if (this.bullets[i].x>=player.x-20 && this.bullets[i].x<=player.x+20 && this.bullets[i].y>=player.y-20 && this.bullets[i].y<=player.y+20) {
           player.health -= this.bullets[i].damage;
-          if (player.health<=0)
+          let lethal = player.health <= 0;
+          if (lethal)
             player.killedBy = this.bullets[i].owner;
           this.bullets.splice(i,1);
           i--;
+          // The killing blow is the last one this player takes; later bullets
+          // in the same frame must not steal the kill.
+          if (lethal)
+            break;
         }
       }
     }
@@ -277,18 +381,29 @@ class Items {
     this.generateItems(100, mapSquares);
   };
 
-  checkColissions(players) {
+  checkColissions(players, map) {
+    // Work from a snapshot: picking an item up can drop the previous weapon
+    // into `this.array` (and remove the picked one), which must not disturb
+    // this iteration or cause a pick/drop ping-pong within a single frame.
+    let snapshot = this.array.slice();
     for (let id in players)
     {
       let player=players[id];
-      for (let i=0; i<this.array.length; i++) {
-        if (  this.array[i].x>=player.x-this.array[i].spriteWidth && this.array[i].x<=player.x+this.array[i].spriteWidth && this.array[i].y>=player.y-this.array[i].spriteHeight && this.array[i].y<=player.y+this.array[i].spriteHeight) {
-          if (this.array[i] instanceof Weapon)
-            player.pickUpItem(this.array[i], this.array);
+      if (!player || player.health <= 0)
+        continue;
+      for (let k=0; k<snapshot.length; k++) {
+        let item = snapshot[k];
+        let index = this.array.indexOf(item);
+        if (index === -1)
+          continue; // already collected this frame
+        if (  item.x>=player.x-item.spriteWidth && item.x<=player.x+item.spriteWidth && item.y>=player.y-item.spriteHeight && item.y<=player.y+item.spriteHeight) {
+          // Remove before handing the item over so a freshly dropped weapon
+          // can never be picked up again as part of the same collision pass.
+          this.array.splice(index,1);
+          if (item instanceof Weapon)
+            player.pickUpItem(item, this.array, map);
           else
-            this.array[i].heal(player);
-          this.array.splice(i,1);
-          i--;
+            item.heal(player);
         }
       }
     }
@@ -330,10 +445,14 @@ class Items {
 
       }
       let newX, newY;
-    do {
+      let square;
+      do {
          newX = Math.random()*5000;
          newY = Math.random()*5000;
-      }   while (!mapSquares[Math.floor(newX/50)][Math.floor(newY/50)].isPassable );
+         // row is derived from y, column from x (the old code swapped them and
+         // could place items inside walls).
+         square = getSquareAt(mapSquares, newX, newY);
+      } while (!square || !square.isPassable);
 
       item.x=newX;
       item.y=newY;
@@ -488,6 +607,14 @@ class Entry {
     this.name = name;
     this.socketId = socketId;
     this.score = score;
+    // Every socket currently using this nickname. Non-enumerable so it never
+    // leaks into the leaderboard payload broadcast to clients.
+    Object.defineProperty(this, 'socketIds', {
+      value: [socketId],
+      writable: true,
+      enumerable: false,
+      configurable: true
+    });
   }
 }
 
@@ -496,25 +623,76 @@ class Leaderboard {
     this.array = [];
   }
 
-  addEntry(name, socketId, score) {
-    this.array.push(new Entry(name, socketId, score));
-    this.sort();
+  findByName(name) {
+    for (let i=0; i<this.array.length; i++) {
+      if (this.array[i].name === name)
+        return this.array[i];
+    }
+    return null;
   }
 
+  /**
+   * Adds a leaderboard entry. A nickname may only have a single row: joining
+   * with an already-listed nickname attaches the socket to the existing row
+   * instead of adding a duplicate.
+   */
+  addEntry(name, socketId, score) {
+    let entry = this.findByName(name);
+    if (entry) {
+      if (entry.socketIds.indexOf(socketId) === -1)
+        entry.socketIds.push(socketId);
+      entry.socketId = socketId;
+      this.sort();
+      return entry;
+    }
+    entry = new Entry(name, socketId, score);
+    this.array.push(entry);
+    this.sort();
+    return entry;
+  }
+
+  /** Credits one kill to the entry that owns the given socket. */
   addPoint(socketId) {
-    for (let i=0; i<=this.array.length; i++ ) {
-      if (this.array[i].socketId == socketId) {
-      console.log("added");
+    for (let i=0; i<this.array.length; i++ ) {
+      if (this.array[i].socketIds.indexOf(socketId) !== -1) {
         this.array[i].score++;
-        break;
+        this.sort();
+        return true;
       }
     }
-    this.sort();
+    return false;
+  }
+
+  /**
+   * Detaches a socket from the scoreboard. The row survives while another live
+   * player still uses the same nickname.
+   */
+  removeEntry(socketId) {
+    let removed = false;
+    for (let i=this.array.length-1; i>=0; i--) {
+      let entry = this.array[i];
+      let index = entry.socketIds.indexOf(socketId);
+      if (index === -1)
+        continue;
+      entry.socketIds.splice(index, 1);
+      removed = true;
+      if (entry.socketIds.length === 0) {
+        this.array.splice(i,1);
+      } else {
+        entry.socketId = entry.socketIds[0];
+      }
+    }
+    return removed;
+  }
+
+  hasName(name) {
+    return !!this.findByName(name);
   }
 
   sort() {
     this.array.sort(function(a, b) {
-      return a.score < b.score;
+      if (a.score === b.score) return 0;
+      return b.score - a.score;
     });
   }
 }
@@ -554,3 +732,12 @@ class Model {
 
 
 module.exports = Model;
+// Weapon/item classes exposed for tooling and tests.
+module.exports.Pistol = Pistol;
+module.exports.Revolver = Revolver;
+module.exports.DoublePistol = DoublePistol;
+module.exports.Rifle = Rifle;
+module.exports.Smg = Smg;
+module.exports.Gatling = Gatling;
+module.exports.HealthPack = HealthPack;
+module.exports.Weapon = Weapon;

@@ -7,9 +7,13 @@
     "express": "^4.17.1",
     "socket.io": "^2.3.0"
   },
-  "devDependencies": {},
+  "devDependencies": {
+    "socket.io-client": "^2.5.0"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node test/lifecycle.test.js && node test/server-boot.test.js",
+    "test:lifecycle": "node test/lifecycle.test.js",
+    "test:boot": "node test/server-boot.test.js",
     "start": "node server.js"
   },
   "keywords": [],
