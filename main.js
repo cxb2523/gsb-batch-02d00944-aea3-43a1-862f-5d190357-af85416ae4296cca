@@ -57,6 +57,10 @@ var resetAnimationTime = Date.now();
 var previousHeroAnimationIndex = 1;
 let currentLevel = [];
 
+/* Set when a new run begins so the very first rendered frame starts at
+   frame 0 of the hero animation instead of inheriting the old run's clock. */
+let freshAnimationFrame = false;
+
 let points = 0;
 
 let gameStarted = false;
@@ -108,16 +112,58 @@ audioElement.load();
 audioElement.volume = 0.6;
 var audioPlaying = false;
 
-/* For Safari Audio Compatibility */
-var enterPressedInitially = false;
-var beyondTitleScreen = false;
-onInitialEnterPress = function(e) {
-    if (e.key == "Enter") {
-        enterPressedInitially = true;
-        audioElement.play();
+/* Start the background music from the beginning.
+   Guarded so that repeated calls can never stack a second copy. */
+var startMusic = function() {
+    if (audioPlaying && !audioElement.paused) return;
+    audioPlaying = true;
+    try { audioElement.currentTime = 0; } catch (e) {}
+    var playPromise = audioElement.play();
+    if (playPromise && playPromise.catch) {
+        /* Autoplay may be refused until a user gesture; allow a later retry.
+           Only clear the flag if nothing is actually playing, so a stale
+           rejection from an interrupted play() can't clobber a newer run. */
+        playPromise.catch(function() {
+            if (audioElement.paused) audioPlaying = false;
+        });
     }
 }
-document.addEventListener('keypress', onInitialEnterPress);
+
+/* Stop the background music and rewind it, so the next run starts clean. */
+var stopMusic = function() {
+    if (audioElement.paused && !audioPlaying) return;
+    try { audioElement.pause(); } catch (e) {}
+    audioPlaying = false;
+    try { audioElement.currentTime = 0; } catch (e) {}
+}
+
+/* Starts a completely fresh run from the title screen. */
+var startNewRun = function() {
+    resetGame();
+    gameStarted = true;
+    /* Consume the keys that triggered this transition so the same press
+       can't immediately restart the run again on a later frame. */
+    pressedKeys["13"] = false;
+    pressedKeys["27"] = false;
+    /* Restart the animation clock now (not at ESC time) so the first frame
+       of this run is frame 0 rather than a stale progress from the title. */
+    resetAnimationTime = Date.now();
+    previousHeroAnimationIndex = heroAnimationIndex;
+    freshAnimationFrame = true;
+    startMusic();
+}
+
+/* Enter starts a game from the title screen; ESC is handled by the screens.
+   Key auto-repeat is ignored so holding Enter can't restart a fresh run. */
+var onGlobalKeyDown = function(e) {
+    if (e.repeat) return;
+    if (e.key == "Enter" || e.keyCode == 13) {
+        if (!gameStarted && !gameOver && !demoComplete) {
+            startNewRun();
+        }
+    }
+}
+document.addEventListener('keydown', onGlobalKeyDown);
 
 /* Draw Single Level Tile, 32x32 pixels */
 var drawTile = function(x, y, tileIndex) {
@@ -218,15 +264,25 @@ var resetGame = function() {
     heroJumping = false;
     heroPeakJumping = false;
     jumpPressedLastFrame = false;
-    hoverjump = false;
-    scrollX = 0;
     resetAnimationTime = Date.now();
     previousHeroAnimationIndex = 1;
-    points = 0;
     distanceFromFloor = 0;
     nearestFloorHeight = -59;
     newJumpPress = false;
     attackCompleted = false;
+    freshAnimationFrame = true;
+}
+
+/* Leave Game Over / Level Complete and go back to a clean title screen. */
+var returnToTitle = function() {
+    stopMusic();
+    resetGame();
+    gameStarted = false;
+    gameOver = false;
+    demoComplete = false;
+    /* Consume the ESC that triggered the return so it can't leak into a
+       following frame or restart anything. */
+    pressedKeys["27"] = false;
 }
 
 /* Title / Menu Screen */
@@ -249,9 +305,9 @@ var titleScreenLoop = function(now, oldTime) {
         currentFrame*hero.spriteWidth, 0, hero.spriteWidth, 
         hero.spriteHeight, SCREEN_WIDTH/2-100, 280, 
         200, 59*2);
-    if (pressedKeys["13"] || (enterPressedInitially && !beyondTitleScreen)) {
-        gameStarted = true;
-        beyondTitleScreen = true;
+    if (pressedKeys["13"]) {
+        pressedKeys["13"] = false;
+        startNewRun();
     }
 }
 
@@ -263,18 +319,18 @@ var gameOverScreen = function(now, oldTime) {
     context.fillStyle = "red";
     context.fillText("Game Over", 170, 140);
     context.font = "60px Luminari, fantasy";
-    context.fillStyle = "rgb(255, 247, 227, " + 
+    context.fillStyle = "rgb(255, 247, 227, " +
         (0.50+0.10*Math.cos(2*3.1415*(Math.round(now - oldTime)/1000))) + ")";
     context.fillText("Press ESC to Exit", 170, 260);
-    let currentFrame = Math.floor((((Date.now())/100) % 
+    let currentFrame = Math.floor((((Date.now())/100) %
         heroAnimations[11][1]));
-    context.drawImage(heroAnimations[11][0], 
-        currentFrame*hero.spriteWidth, 0, hero.spriteWidth, 
-        hero.spriteHeight, SCREEN_WIDTH/2-100, 280, 
+    context.drawImage(heroAnimations[11][0],
+        currentFrame*hero.spriteWidth, 0, hero.spriteWidth,
+        hero.spriteHeight, SCREEN_WIDTH/2-100, 280,
         200, 59*2);
     if (pressedKeys["27"]) {
-        resetGame();
-        gameOver = false;
+        pressedKeys["27"] = false;
+        returnToTitle();
     }
 }
 
@@ -300,8 +356,8 @@ var demoCompleteScreen = function(now, oldTime) {
         hero.spriteHeight, SCREEN_WIDTH/2-100, 280, 
         200, 59*2);
     if (pressedKeys["27"]) {
-        resetGame();
-        demoComplete = false;
+        pressedKeys["27"] = false;
+        returnToTitle();
     }
 }
 
@@ -340,8 +396,15 @@ var gameLoop = function(interval) {
     drawLevelTiles(currentLevel, currentLevel[0].length, currentLevel.length, scrollX);
 
     /* Draw Hero */
-    let currentFrame = Math.floor((((Date.now()-resetAnimationTime)/100) % 
-        heroAnimations[heroAnimationIndex][1]));
+    let currentFrame;
+    if (freshAnimationFrame) {
+        /* First frame of a fresh run always starts at the animation origin. */
+        currentFrame = 0;
+        freshAnimationFrame = false;
+    } else {
+        currentFrame = Math.floor((((Date.now()-resetAnimationTime)/100) %
+            heroAnimations[heroAnimationIndex][1]));
+    }
     if ((heroAnimationIndex==4 || heroAnimationIndex==5) && heroJumping && 
         currentFrame == heroAnimations[heroAnimationIndex][1] - 1) {
         heroPeakJumping = true;
@@ -530,15 +593,17 @@ var gameLoop = function(interval) {
     jumpPressedLastFrame = pressedKeys["87"];
     previousHeroAnimationIndex = heroAnimationIndex;
 
-    if (hero.levelX + hero.spriteWidth/2 >= 
+    if (hero.levelX + hero.spriteWidth/2 >=
         TILE_SIZE*currentLevel[0].length) {
         demoComplete = true;
         gameStarted = false;
+        stopMusic();
     }
 
     if (hero.levelY >= SCREEN_HEIGHT) {
         gameOver = true;
         gameStarted = false;
+        stopMusic();
     }
 }
 
@@ -557,29 +622,18 @@ setInterval(function() {
     let now = Date.now();
     if (!gameStarted) {
         if (gameOver) {
-            if (audioPlaying) {
-                audioElement.pause();
-                audioPlaying = false;
-            }
+            stopMusic();
             gameOverScreen(now, oldTime);
         } else if (demoComplete){
+            stopMusic();
             demoCompleteScreen(now, oldTime);
         } else {
-            if (audioPlaying) {
-                audioElement.pause();
-                audioPlaying = false;
-            }
+            stopMusic();
             titleScreenLoop(now, oldTime);
         }
     } else {
         if (!audioPlaying) {
-            audioElement.currentTime = 0;
-            if (enterPressedInitially) {
-                audioElement.play();
-                document.removeEventListener('keypress', 
-                    onInitialEnterPress);
-            }
-            audioPlaying = true;
+            startMusic();
         }
         gameLoop(interval);
         context.font = "28px Luminari, fantasy";
