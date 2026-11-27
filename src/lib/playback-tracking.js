@@ -435,9 +435,20 @@ function createPlaybackTrackingManager({
     stopPlaybackTick();
     playbackTickCount = 0;
 
+    // Bind this timer to the session it was started for. A tick left over
+    // from a replaced session (one its clearInterval did not reach) must not
+    // sample or report into the session that took its place.
+    const session = currentPlaybackSession;
+
     playbackTickTimer = setInterval(() => {
       if (!currentPlaybackSession) {
         stopPlaybackTick();
+        return;
+      }
+
+      if (currentPlaybackSession !== session) {
+        // Stale timer from a session that already ended: say nothing rather
+        // than report the new session's position a second time.
         return;
       }
 

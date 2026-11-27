@@ -24,13 +24,16 @@ function createTracker(
   const seeks = [];
   const osd = [];
   const logs = [];
+  const clearedIntervals = [];
   const context = vm.createContext({
     module: { exports: {} },
     setInterval(callback) {
       ticks.push(callback);
       return ticks.length;
     },
-    clearInterval() {},
+    clearInterval(id) {
+      clearedIntervals.push(id);
+    },
     setTimeout(callback, delay) {
       timeouts.push({ callback, delay });
       return timeouts.length;
@@ -67,10 +70,13 @@ function createTracker(
     osd,
     logs,
     timeouts,
+    clearedIntervals,
     tick: (count = 1) => {
       for (let i = 0; i < count; i++) ticks.at(-1)();
     },
-    staleTick: () => ticks[0](),
+    staleTick: (count = 1) => {
+      for (let i = 0; i < count; i++) ticks[0]();
+    },
     runTimeouts: () => timeouts.splice(0).forEach(({ callback }) => callback()),
     progress: () => byPath('/Sessions/Playing/Progress'),
     stops: () => byPath('/Sessions/Playing/Stopped'),
@@ -419,6 +425,51 @@ test('a tick left over from a stopped session does nothing', async () => {
   harness.staleTick();
 
   assert.equal(harness.requests.length, before);
+});
+
+test('a tick left over from a replaced session does not report into the new one', async () => {
+  const harness = createTracker();
+
+  await harness.tracker.startPlaybackTracking(SERVER, 'itemA', 'key');
+  harness.status.position = 2400;
+  await harness.tracker.startPlaybackTracking(SERVER, 'itemB', 'key');
+  harness.status.position = 30;
+
+  // The old session's timer outlived its clearInterval: enough stale ticks to
+  // fill a report interval must neither send a report for item B nor count
+  // toward its report cadence.
+  harness.staleTick(15);
+  assert.equal(harness.progress().length, 0);
+
+  // The new session's own timer is unaffected and reports on its own cadence.
+  harness.tick(10);
+  assert.equal(harness.progress().length, 1);
+  assert.equal(harness.progress()[0].data.ItemId, 'itemB');
+  assert.equal(harness.progress()[0].data.PositionTicks, 30 * TICKS_PER_SECOND);
+});
+
+test('stopping the session releases its tick timer', async () => {
+  const harness = createTracker();
+
+  await harness.tracker.startPlaybackTracking(SERVER, 'itemA', 'key');
+  harness.tracker.stopPlaybackTracking();
+
+  // The first (and only) interval is the tick timer started for item A.
+  assert.deepEqual(harness.clearedIntervals, [1]);
+});
+
+test('the seek-back watch is released when the file ends', async () => {
+  const harness = createTracker();
+
+  await harness.tracker.startPlaybackTracking(SERVER, 'itemA', 'key');
+  harness.status.position = 3599.8;
+  // Ends the session and starts the seek-back watch (the second interval).
+  harness.tick();
+
+  harness.tracker.markTrackedFileEnded();
+
+  assert.ok(harness.clearedIntervals.includes(1));
+  assert.ok(harness.clearedIntervals.includes(2));
 });
 
 test('reaching 95% marks the item as watched once', async () => {
