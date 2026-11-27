@@ -230,6 +230,7 @@ class CVP {
     this.pendingStreamPlay = null;
     this.playAttemptGeneration = 0;
     this.sourceFailed = false;
+    this.destroyed = false;
   };
 
   setupWrapper = () => {
@@ -658,6 +659,14 @@ class CVP {
 
   // "API" Functions
   play = (autoplayAttempt = false) => {
+    if (this.destroyed) {
+      const error = new Error('The player has been destroyed.');
+      error.name = 'AbortError';
+      const promise = Promise.reject(error);
+      promise.catch(() => {});
+      return promise;
+    }
+
     if (this.sourceFailed) {
       const error = new Error('The media source failed.');
       error.name = 'NotSupportedError';
@@ -685,6 +694,10 @@ class CVP {
   };
 
   pause = () => {
+    if (this.destroyed) {
+      return null;
+    }
+
     this.autoPlay.cancelWaitInteraction();
     this.playAttemptGeneration++;
     this.cancelPendingStreamPlay();
@@ -701,6 +714,14 @@ class CVP {
   };
 
   queueStreamPlay = (autoplayAttempt) => {
+    if (this.destroyed) {
+      const error = new Error('The player has been destroyed.');
+      error.name = 'AbortError';
+      const promise = Promise.reject(error);
+      promise.catch(() => {});
+      return promise;
+    }
+
     if (this.pendingStreamPlay) {
       return this.pendingStreamPlay.promise;
     }
@@ -721,6 +742,10 @@ class CVP {
   };
 
   resumePendingStreamPlay = () => {
+    if (this.destroyed) {
+      return;
+    }
+
     const request = this.pendingStreamPlay;
     this.pendingStreamPlay = null;
 
@@ -927,7 +952,10 @@ class CVP {
     // destroy video
     this.pause();
 
-    this.streaming.detach();
+    // Any callback resolving after this point must not start playback or loads.
+    this.destroyed = true;
+
+    this.streaming.destroy();
 
     this.media.removeAttribute('src');
     this.media.querySelectorAll('source').forEach((source) => source.remove());

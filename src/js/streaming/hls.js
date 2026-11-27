@@ -9,12 +9,15 @@ const MAX_SUBTITLE_CUES = 20000;
 const LIVE_CUE_RETENTION_SECONDS = 300;
 
 class Hlsjs {
-  constructor(player) {
+  constructor(player, generation) {
     this.player = player;
+    this.generation = generation;
     this.source = player.currentSource.src;
     this.loadStarted = false;
     this.networkErrorRetries = 0;
     this.mediaErrorRetries = 0;
+    this.destroyed = false;
+    this.scriptPromise = null;
 
     this.url = player.config.hls.url;
 
@@ -23,9 +26,29 @@ class Hlsjs {
     }
   }
 
+  isStale = () => this.destroyed || !this.player?.streaming || this.player.streaming.generation !== this.generation;
+
   load = async () => {
     if (!window.Hls) {
-      await loadScript(this.url);
+      const scriptPromise = loadScript(this.url);
+      this.scriptPromise = scriptPromise;
+
+      try {
+        await scriptPromise;
+      } catch (error) {
+        if (this.isStale() || error.name === 'AbortError') {
+          // The request was superseded by a new source or released by destroy.
+          return;
+        }
+
+        throw error;
+      } finally {
+        this.scriptPromise = null;
+      }
+    }
+
+    if (this.isStale()) {
+      return;
     }
 
     if (!window.Hls) {
@@ -34,6 +57,10 @@ class Hlsjs {
   };
 
   detach = () => {
+    this.destroyed = true;
+    this.scriptPromise?.cancel?.();
+    this.scriptPromise = null;
+
     const hls = this.hls;
     this.hls = null;
 
@@ -55,7 +82,7 @@ class Hlsjs {
     player.media.src = source;
 
     once.call(player, player.media, 'canplay', () => {
-      if (player.streaming.hlsController !== this || player.currentSource.src !== source) {
+      if (this.isStale() || player.streaming.hlsController !== this || player.currentSource.src !== source) {
         return;
       }
 
@@ -86,12 +113,20 @@ class Hlsjs {
   };
 
   fail = (hls, message) => {
+    if (this.isStale()) {
+      return;
+    }
+
     this.hls = null;
     hls.destroy();
     this.player.failSource(message);
   };
 
   init = () => {
+    if (this.isStale()) {
+      return null;
+    }
+
     const { player } = this;
     const { config } = player;
 

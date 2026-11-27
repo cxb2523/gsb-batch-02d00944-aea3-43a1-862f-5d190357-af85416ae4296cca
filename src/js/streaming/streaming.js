@@ -24,6 +24,9 @@ class Streaming {
       controller
         .load()
         .then(() => {
+          // The source changed, was paused or the player was destroyed while
+          // the adapter script was still loading. Never initialize an
+          // adapter for a generation that is no longer current.
           if (generation !== this.generation) {
             return;
           }
@@ -37,27 +40,35 @@ class Streaming {
           }
         })
         .catch((error) => {
-          player.debug.error(error);
-
-          if (generation === this.generation && player.ready) {
-            controller.detach();
-            const message = /not supported/i.test(error.message)
-              ? player.config.captions.mediaErrorUnsupported
-              : player.config.captions.mediaErrorNetwork;
-            player.failSource(message);
+          // Stale load failures belong to a previous source/request and must
+          // never touch the current player or its replacement source.
+          if (generation !== this.generation) {
+            return;
           }
+
+          if (!player.ready) {
+            return;
+          }
+
+          player.debug.error(error);
+          controller.detach();
+
+          const message = /not supported/i.test(error.message)
+            ? player.config.captions.mediaErrorUnsupported
+            : player.config.captions.mediaErrorNetwork;
+          player.failSource(message);
         });
     };
 
     switch (player.currentSource.type) {
       case MimetypesKind.mpd:
-        this.dashController = new Dash(player);
+        this.dashController = new Dash(player, generation);
         initController(this.dashController, 'dash');
 
         break;
       case MimetypesKind.m3u8:
       case MimetypesKind.m3u8_2:
-        this.hlsController = new Hlsjs(player);
+        this.hlsController = new Hlsjs(player, generation);
         initController(this.hlsController, 'hls');
 
         break;
@@ -76,6 +87,11 @@ class Streaming {
     this.hls = null;
 
     this.live.destroy();
+  };
+
+  destroy = () => {
+    this.detach();
+    this.player = null;
   };
 }
 

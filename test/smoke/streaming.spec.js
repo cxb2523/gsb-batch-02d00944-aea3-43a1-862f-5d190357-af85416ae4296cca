@@ -905,3 +905,355 @@ test('native media error is ignored while DASH adapter loads', async ({ page }) 
   expect(state).toEqual({ sourceFailed: false, source: 'https://example.test/media/dash' });
   await expect.poll(() => page.evaluate(() => window.mockDashInstances?.length)).toBe(1);
 });
+
+test('late HLS script completion after source change never initializes an adapter', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/late-hls.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ path: require.resolve('../static/mock-hls.js') });
+  });
+
+  await loadPlayer(page, video('https://example.test/first.m3u8', 'application/x-mpegURL'));
+
+  await page.evaluate(() => {
+    window.playerApi = window.fluidPlayer('player', { hls: { url: '/late-hls.js' } });
+    window.playerApi.src({ src: '/static/sample.webm', type: 'video/webm' });
+  });
+
+  await page.waitForTimeout(450);
+
+  const state = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      source: player.currentSource.src,
+      hls: player.streaming.hls,
+      hlsController: player.streaming.hlsController,
+      mockInstances: window.mockHlsInstances?.length || 0,
+    };
+  });
+
+  expect(state).toEqual({
+    source: '/static/sample.webm',
+    hls: null,
+    hlsController: null,
+    mockInstances: 0,
+  });
+  expect(errors).toEqual([]);
+});
+
+test('late DASH script completion after source change never attaches a media player', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/late-dash.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ path: require.resolve('../static/mock-dash.js') });
+  });
+
+  await loadPlayer(page, video('https://example.test/first.mpd', 'application/dash+xml'));
+
+  await page.evaluate(() => {
+    window.playerApi = window.fluidPlayer('player', { dash: { url: '/late-dash.js' } });
+    window.playerApi.src({ src: '/static/sample.webm', type: 'video/webm' });
+  });
+
+  await page.waitForTimeout(450);
+
+  const state = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      source: player.currentSource.src,
+      dash: player.streaming.dash,
+      dashController: player.streaming.dashController,
+      mockInstances: window.mockDashInstances?.length || 0,
+    };
+  });
+
+  expect(state).toEqual({
+    source: '/static/sample.webm',
+    dash: null,
+    dashController: null,
+    mockInstances: 0,
+  });
+  expect(errors).toEqual([]);
+});
+
+test('destroy during HLS script loading releases the load and rejects pending play once', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/destroy-hls.js', () => new Promise(() => {}));
+  await loadPlayer(page, video('https://example.test/video.m3u8', 'application/x-mpegURL'));
+
+  const result = await page.evaluate(async () => {
+    const api = window.fluidPlayer('player', { hls: { url: '/destroy-hls.js' } });
+    const outcomes = [];
+    // Both calls share the same pending request; both consumers must see the
+    // single AbortError settlement.
+    const play = api.play().then(
+      () => outcomes.push('resolved'),
+      (error) => outcomes.push(error.name),
+    );
+    const playAgain = api.play().then(
+      () => outcomes.push('resolved-again'),
+      (error) => outcomes.push(`again-${error.name}`),
+    );
+    await api.destroy();
+    await Promise.all([play, playAgain]);
+
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      outcomes,
+      pendingStreamPlay: player.pendingStreamPlay,
+      hlsController: player.streaming.hlsController,
+      destroyed: player.destroyed,
+      playAfterDestroy: await api
+        .play()
+        .then(() => 'resolved')
+        .catch((error) => error.name),
+      pauseAfterDestroy: api.pause(),
+    };
+  });
+
+  expect(result).toEqual({
+    outcomes: ['AbortError', 'again-AbortError'],
+    pendingStreamPlay: null,
+    hlsController: null,
+    destroyed: true,
+    playAfterDestroy: 'AbortError',
+    pauseAfterDestroy: null,
+  });
+  expect(errors).toEqual([]);
+});
+
+test('destroy during DASH script loading leaves no adapter and rejects a late load silently', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/destroy-dash.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ path: require.resolve('../static/mock-dash.js') });
+  });
+
+  await loadPlayer(page, video('https://example.test/media/dash', 'application/dash+xml'));
+
+  await page.evaluate(async () => {
+    const api = window.fluidPlayer('player', { dash: { url: '/destroy-dash.js' } });
+    await api.destroy();
+  });
+
+  await page.waitForTimeout(400);
+
+  const state = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      dash: player.streaming.dash,
+      dashController: player.streaming.dashController,
+      mockInstances: window.mockDashInstances?.length || 0,
+      destroyed: player.destroyed,
+    };
+  });
+
+  expect(state).toEqual({ dash: null, dashController: null, mockInstances: 0, destroyed: true });
+  expect(errors).toEqual([]);
+});
+
+test('stale native HLS controller ignores a late canplay and cannot resume the request', async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLMediaElement.prototype.canPlayType = (type) => (type === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+  });
+  await page.goto('/');
+  await page.setContent(video('https://example.test/video.m3u8', 'application/x-mpegURL'));
+  await page.evaluate(() => {
+    delete window.fluidPlayer;
+    delete window.fluidPlayerDebug;
+    HTMLMediaElement.prototype.canPlayType = (type) => (type === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+    const media = document.getElementById('player');
+    Object.defineProperty(media, 'paused', { configurable: true, get: () => true });
+    // The synthetic m3u8 URL cannot really load; keep the media error handler
+    // quiet so the test can focus on canplay generation handling.
+    Object.defineProperty(media, 'error', { configurable: true, get: () => null });
+    media.load = () => {};
+    window.playCalls = 0;
+    media.play = () => {
+      window.playCalls++;
+      return Promise.resolve();
+    };
+  });
+  await page.addScriptTag({ url: '/player.min.js' });
+  await page.evaluate(() => {
+    window.fluidPlayer('player', {
+      hls: { overrideNative: false },
+      layoutControls: { autoPlay: { active: true } },
+      storage: { key: 'native-hls-stale-guard' },
+    });
+  });
+
+  // A native (hls.js-less) controller is active with a queued autoplay request.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const streaming = window.fluidPlayerDebug.at(-1).internals.streaming;
+        return streaming.hlsController?.native === true && streaming.hls === null;
+      }),
+    )
+    .toBe(true);
+
+  // Invalidate the controller's generation, exactly as a source switch would,
+  // while its native canplay listener is still registered on the media element.
+  await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    window.staleController = player.streaming.hlsController;
+    player.streaming.generation++;
+    window.playOutcome = 'pending';
+    player.pendingStreamPlay.promise.then(
+      () => (window.playOutcome = 'resolved'),
+      (error) => (window.playOutcome = error.name),
+    );
+  });
+  expect(await page.evaluate(() => window.staleController.isStale())).toBe(true);
+
+  // A late canplay from the superseded native load must be a no-op.
+  await page.evaluate(() => document.getElementById('player').dispatchEvent(new Event('canplay')));
+
+  const staleState = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      playCalls: window.playCalls,
+      streamReady: player.streamReady,
+      hasPending: Boolean(player.pendingStreamPlay),
+      sourceFailed: player.sourceFailed,
+      playOutcome: window.playOutcome,
+    };
+  });
+  expect(staleState).toEqual({
+    playCalls: 0,
+    streamReady: false,
+    hasPending: true,
+    sourceFailed: false,
+    playOutcome: 'pending',
+  });
+});
+
+test('DASH pending play rejects with AbortError exactly once across pause and source switch', async ({ page }) => {
+  await loadPlayer(page, video('https://example.test/media/dash', 'application/dash+xml'));
+
+  await page.evaluate(() => {
+    window.playerApi = window.fluidPlayer('player', { dash: { url: '/static/mock-dash.js' } });
+  });
+  await expect.poll(() => page.evaluate(() => window.mockDashInstances?.length)).toBe(1);
+
+  const result = await page.evaluate(async () => {
+    const api = window.playerApi;
+    const outcomes = [];
+    const pending = api.play().then(
+      () => outcomes.push('resolved'),
+      (error) => outcomes.push(error.name),
+    );
+
+    const dash = window.mockDashInstances[0];
+    api.pause();
+    // Repeated pauses and a source switch must not settle the request again.
+    api.pause();
+    api.src({ src: '/static/sample.webm', type: 'video/webm' });
+    await pending;
+
+    return {
+      outcomes,
+      sameController: dash === window.mockDashInstances[0],
+      dashAfterSwitch: window.fluidPlayerDebug.at(-1).internals.streaming.dash,
+      mockReset: window.mockDashInstances[0].resetCalled,
+    };
+  });
+
+  expect(result).toEqual({
+    outcomes: ['AbortError'],
+    sameController: true,
+    dashAfterSwitch: null,
+    mockReset: true,
+  });
+});
+
+test('concurrent HLS to DASH switch aborts the HLS request and isolates DASH callbacks', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/slow-switch-hls.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ path: require.resolve('../static/mock-hls.js') });
+  });
+
+  await loadPlayer(page, video('https://example.test/first.m3u8', 'application/x-mpegURL'));
+
+  const playResult = await page.evaluate(async () => {
+    const api = window.fluidPlayer('player', {
+      hls: { url: '/slow-switch-hls.js' },
+      dash: { url: '/static/mock-dash.js' },
+    });
+    const play = api.play().then(
+      () => 'resolved',
+      (error) => error.name,
+    );
+
+    api.src({ src: 'https://example.test/second.mpd', type: 'application/dash+xml' });
+    return play;
+  });
+
+  expect(playResult).toBe('AbortError');
+
+  await expect.poll(() => page.evaluate(() => window.mockDashInstances?.length)).toBe(1);
+
+  const state = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return {
+      source: player.currentSource.src,
+      hls: player.streaming.hls,
+      hlsController: player.streaming.hlsController,
+      dash: player.streaming.dash,
+      dashIsMock: player.streaming.dash === window.mockDashInstances?.[0],
+      hlsMockInstances: window.mockHlsInstances?.length || 0,
+    };
+  });
+
+  expect(state).toEqual({
+    source: 'https://example.test/second.mpd',
+    hls: null,
+    hlsController: null,
+    dash: expect.any(Object),
+    dashIsMock: true,
+    hlsMockInstances: 0,
+  });
+  expect(errors).toEqual([]);
+});
+
+test('late load-script failure after a source switch does not fail the new source', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.route('**/old-failing-hls.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ status: 404, body: '' });
+  });
+
+  await loadPlayer(page, video('https://example.test/first.m3u8', 'application/x-mpegURL'));
+
+  await page.evaluate(() => {
+    const api = window.fluidPlayer('player', { hls: { url: '/old-failing-hls.js' } });
+    api.src({ src: '/static/sample.webm', type: 'video/webm' });
+  });
+
+  await page.waitForTimeout(450);
+
+  const state = await page.evaluate(() => {
+    const player = window.fluidPlayerDebug.at(-1).internals;
+    return { source: player.currentSource.src, sourceFailed: player.sourceFailed };
+  });
+
+  expect(state).toEqual({
+    source: '/static/sample.webm',
+    sourceFailed: false,
+  });
+  expect(errors).toEqual([]);
+});

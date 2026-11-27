@@ -3,14 +3,20 @@ import is from '../utils/is';
 import loadScript from './load-script';
 
 class Dash {
-  constructor(player) {
+  constructor(player, generation) {
     this.player = player;
+    this.generation = generation;
 
     this.liveThresholdSecs = 12;
     this.autoPlayPending = false;
     this.autoPlayCancelled = false;
     this.terminal = false;
+    this.destroyed = false;
+    this.scriptPromise = null;
+    this.pendingPlay = null;
   }
+
+  isStale = () => this.destroyed || !this.player?.streaming || this.player.streaming.generation !== this.generation;
 
   load = async () => {
     if (!window.dashjs || !is.function(window.dashjs.MediaPlayer)) {
@@ -19,7 +25,25 @@ class Dash {
         isDefaultSubject: true,
       };
 
-      await loadScript(this.player.config.dash.url);
+      const scriptPromise = loadScript(this.player.config.dash.url);
+      this.scriptPromise = scriptPromise;
+
+      try {
+        await scriptPromise;
+      } catch (error) {
+        if (this.isStale() || error.name === 'AbortError') {
+          // The request was superseded by a new source or released by destroy.
+          return;
+        }
+
+        throw error;
+      } finally {
+        this.scriptPromise = null;
+      }
+    }
+
+    if (this.isStale()) {
+      return;
     }
 
     if (!window.dashjs || !is.function(window.dashjs.MediaPlayer)) {
@@ -28,6 +52,10 @@ class Dash {
   };
 
   detach = () => {
+    this.destroyed = true;
+    this.scriptPromise?.cancel?.();
+    this.scriptPromise = null;
+
     this.cancelPlay();
 
     const dash = this.dash;
@@ -41,6 +69,10 @@ class Dash {
   };
 
   init = () => {
+    if (this.isStale()) {
+      return null;
+    }
+
     const { player } = this;
     const { config } = player;
 
@@ -85,7 +117,7 @@ class Dash {
       this.autoPlayPending = false;
     }
 
-    if (!this.dash) {
+    if (!this.dash || this.isStale()) {
       return null;
     }
 
@@ -143,14 +175,14 @@ class Dash {
   listen = (event, callback) => {
     const dash = this.dash;
     dash.on(event, (...args) => {
-      if (this.player.streaming.dashController === this && this.dash === dash) {
+      if (!this.isStale() && this.player.streaming.dashController === this && this.dash === dash) {
         callback(...args);
       }
     });
   };
 
   fail = (error) => {
-    if (this.terminal) {
+    if (this.terminal || this.isStale()) {
       return;
     }
 
