@@ -45,6 +45,7 @@
     "lint": "tsc --noEmit",
     "test": "tsx --test src/engine/*.test.ts",
     "test:core": "node scripts/test-core.mjs",
+    "test:e2e": "node tests-e2e/run-e2e.mjs",
     "verify:exports": "tsx scripts/verify-exports.ts",
     "check": "npm run format:check && npm run lint && npm run test:core && npm test && npm run build",
     "format": "prettier --write .",

@@ -1,4 +1,4 @@
-import type { ComponentNode, DecoderProject, Vec3 } from './types';
+import type { BehaviourBindingKind, ComponentNode, DecoderProject, Vec3 } from './types';
 
 export interface SpatialBounds {
   min: Vec3;
@@ -193,6 +193,46 @@ export function computeHierarchicalExplosionOffset(
     subVec[1] * stage1 + compVec[1] * stage2,
     subVec[2] * stage1 + compVec[2] * stage2,
   ];
+}
+
+/** Base transform authored on the component (or edited through the transform gizmo). */
+export interface BaseTransform {
+  pos: Vec3;
+  rot: Vec3;
+  scale: Vec3;
+}
+
+/**
+ * The single source of truth for where a part is drawn and where every derived view
+ * (selection outline, relationship endpoints, DOF focus, transform gizmo) must read from:
+ *
+ *   composite = base transform + simulation displacement + hierarchical explosion offset.
+ *
+ * Kept free of three.js so the composition can be unit-tested without a WebGL context.
+ */
+export function computeCompositeTransform(
+  base: BaseTransform,
+  behaviour: Partial<Record<BehaviourBindingKind, number>> | undefined,
+  explosionOffset: Vec3,
+): { pos: Vec3; rot: Vec3; scale: Vec3 } {
+  const uniformScale = behaviour?.scale_uniform ?? 1;
+  return {
+    pos: [
+      base.pos[0] + (behaviour?.position_x ?? 0) + explosionOffset[0],
+      base.pos[1] + (behaviour?.position_y ?? 0) + explosionOffset[1],
+      base.pos[2] + (behaviour?.position_z ?? 0) + explosionOffset[2],
+    ],
+    rot: [
+      base.rot[0] + (behaviour?.rotation_x ?? 0),
+      base.rot[1] + (behaviour?.rotation_y ?? 0),
+      base.rot[2] + (behaviour?.rotation_z ?? 0),
+    ],
+    scale: [
+      base.scale[0] * (behaviour?.scale_x ?? 1) * uniformScale,
+      base.scale[1] * (behaviour?.scale_y ?? 1) * uniformScale,
+      base.scale[2] * (behaviour?.scale_z ?? 1) * uniformScale,
+    ],
+  };
 }
 
 export function buildExplosionPlan(project: DecoderProject): ExplosionPlan {

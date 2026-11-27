@@ -5,7 +5,12 @@ import { GeometryKernel } from './geometry';
 import { MATERIAL_PRESET_DEFAULTS, MaterialLibrary } from './materials';
 import { computeCausalGraphLayout, traceComponentRelationships } from './relationships';
 import { DecoderRuntime } from './runtime';
-import { buildExplosionPlan, computeHierarchicalExplosionOffset, resolveLabelOverlaps } from './spatial';
+import {
+  buildExplosionPlan,
+  computeCompositeTransform,
+  computeHierarchicalExplosionOffset,
+  resolveLabelOverlaps,
+} from './spatial';
 import { DecoderSDK } from '../sdk/index';
 import { BUILTIN_EXHIBITS } from '../projects/index';
 
@@ -130,6 +135,40 @@ test('hierarchical explosion separates subsystems and components coherently', ()
   const off1 = computeHierarchicalExplosionOffset(boiler, 1, plan);
   assert.deepEqual(off0, [0, 0, 0]);
   assert.ok(Math.hypot(off1[0], off1[1], off1[2]) > 0.5);
+});
+
+test('composite transform is the unique sum of base transform, simulation displacement and explosion offset', () => {
+  const base = {
+    pos: [1, 2, 3] as [number, number, number],
+    rot: [0.1, 0.2, 0.3] as [number, number, number],
+    scale: [2, 3, 4] as [number, number, number],
+  };
+  const behaviour = {
+    position_x: 0.5,
+    position_y: -0.25,
+    position_z: 1.5,
+    rotation_y: 0.4,
+    scale_x: 1.5,
+    scale_uniform: 2,
+  };
+  const explosion = [0.7, -0.1, 0.2] as [number, number, number];
+
+  const composite = computeCompositeTransform(base, behaviour, explosion);
+  assert.deepEqual(composite.pos, [1 + 0.5 + 0.7, 2 - 0.25 - 0.1, 3 + 1.5 + 0.2]);
+  assert.deepEqual(composite.rot, [0.1, 0.2 + 0.4, 0.3]);
+  assert.deepEqual(composite.scale, [2 * 1.5 * 2, 3 * 1 * 2, 4 * 1 * 2]);
+
+  // Missing behaviour bindings default to zero displacement / unit scale, explosion 0 leaves base intact.
+  const idle = computeCompositeTransform(base, undefined, [0, 0, 0]);
+  assert.deepEqual(idle.pos, base.pos);
+  assert.deepEqual(idle.rot, base.rot);
+  assert.deepEqual(idle.scale, base.scale);
+
+  // Simulation-only and explosion-only compositions stay additive and order independent.
+  const simOnly = computeCompositeTransform(base, behaviour, [0, 0, 0]);
+  assert.deepEqual(simOnly.pos, [1.5, 1.75, 4.5]);
+  const explosionOnly = computeCompositeTransform(base, undefined, explosion);
+  assert.deepEqual(explosionOnly.pos, [1.7, 1.9, 3.2]);
 });
 
 test('relationship tracer and causal graph layout detect upstream, downstream, stages, and non-overlapping node cards', () => {

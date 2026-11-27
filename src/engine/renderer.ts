@@ -20,7 +20,12 @@ import {
   type LineStyle,
 } from './relationships';
 import { DecoderRuntime } from './runtime';
-import { buildExplosionPlan, computeHierarchicalExplosionOffset, type ExplosionPlan } from './spatial';
+import {
+  buildExplosionPlan,
+  computeCompositeTransform,
+  computeHierarchicalExplosionOffset,
+  type ExplosionPlan,
+} from './spatial';
 import type {
   CameraPose,
   CameraPresetId,
@@ -304,6 +309,17 @@ export class DecoderViewport {
   private callbacks: ViewportCallbacks = {};
   private interactables: THREE.Object3D[] = [];
 
+  /**
+   * World-space endpoints the current relationship overlay was built from. The overlay must follow
+   * the composite position (base + simulation + explosion), so it is rebuilt only when an endpoint
+   * actually drifts beyond this tolerance instead of on every frame.
+   */
+  private relationshipEndpoints = new Map<string, THREE.Vector3>();
+  /** Last signature of the outline selection set; re-collecting meshes is needed only when it changes. */
+  private outlineSelectionSignature = '';
+  /** Endpoint drift (world units) large enough to warrant rebuilding the relationship tubes. */
+  private static readonly RELATIONSHIP_REFRESH_EPSILON = 1e-3;
+
   private frameId = 0;
   private disposed = false;
   private lastTickMs = performance.now();
@@ -433,6 +449,8 @@ export class DecoderViewport {
         this.baseTransforms.set(cid, { pos, rot, scale });
         this.callbacks.onTransformChange?.(cid, pos, rot, scale);
         this.pathTracerSceneSynced = false;
+        // The gizmo writes a new base transform directly; pull every derived view onto it.
+        this.syncDerivedSpatialViews();
       }
       if (!this.state.playing) this.requestRender();
     });
@@ -801,14 +819,29 @@ export class DecoderViewport {
     this.paramValues = this.runtime.getDefaultParameters();
     this.explosionPlan = buildExplosionPlan(project);
     this.pathTracerSceneSynced = false;
+    this.currentExplosion = 0;
 
+    // Tear down every view derived from the previous model so no geometry, material or selection
+    // set keeps referencing objects about to be removed from the scene.
     this.transformControls.detach();
+    this.teardownRelationshipOverlay();
+    this.relationshipEndpoints.clear();
+    this.outlineSelectionSignature = '';
     if (this.outlinePass) this.outlinePass.selectedObjects = [];
+    for (const mat of this.componentMaterials.values()) mat.dispose();
     this.modelRoot.clear();
     this.componentObjects.clear();
     this.baseTransforms.clear();
     this.componentMaterials.clear();
     this.interactables = [];
+
+    // A same-id reload (e.g. an edited project) can arrive while the UI still selects a part the
+    // new project no longer contains; drop those references before any derived view is rebuilt.
+    const nextIds = new Set(project.components.map((c) => c.id));
+    if (this.state.selectedComponentId && !nextIds.has(this.state.selectedComponentId)) {
+      this.state.selectedComponentId = null;
+    }
+    this.state.highlightedComponentIds = this.state.highlightedComponentIds.filter((id) => nextIds.has(id));
 
     const matMap = new Map(project.materials.map((m) => [m.id, m]));
     const objMap = new Map<string, THREE.Object3D>();
@@ -875,6 +908,9 @@ export class DecoderViewport {
       this.setCameraPose(project.defaultCamera, false);
     }
     this.applyExaminationMaterials();
+    // The gizmo was detached before the old graph was removed; re-attach to the surviving selection
+    // (if any) so it follows the new object's composite position.
+    this.syncTransformGizmo();
     this.stepSimulation(0);
     this.controls.update();
     this.renderFrame();
@@ -1004,6 +1040,7 @@ export class DecoderViewport {
     const prevQuality = this.state.renderQualityMode;
     const prevProj = this.state.cameraProjection;
     const prevExplosion = this.state.explosion;
+    const prevShowRelationships = this.state.showRelationships;
 
     this.state = { ...this.state, ...partial };
 
@@ -1044,7 +1081,18 @@ export class DecoderViewport {
       this.pathTracerSceneSynced = false;
     }
 
-    if (partial.selectedComponentId !== prevSel || partial.showRelationships !== undefined) {
+    // Visibility/structure of the overlay changes with selection, the show flag or the trace
+    // examination mode; endpoint drift caused by explosion, parameters or time is handled by
+    // syncDerivedSpatialViews() instead. The full UI snapshot arrives on every React update, so the
+    // flags are compared against their previous values rather than mere presence in the snapshot.
+    const overlayWasVisible = prevShowRelationships || prevMode === 'relationship_trace';
+    const overlayWillBeVisible = this.state.showRelationships || this.state.examinationMode === 'relationship_trace';
+    const overlayStructureChanged =
+      partial.selectedComponentId !== prevSel ||
+      (partial.showRelationships !== undefined && partial.showRelationships !== prevShowRelationships) ||
+      (partial.examinationMode !== undefined && partial.examinationMode !== prevMode) ||
+      overlayWasVisible !== overlayWillBeVisible;
+    if (overlayStructureChanged) {
       this.rebuildRelationshipOverlay();
     }
 
@@ -1062,6 +1110,8 @@ export class DecoderViewport {
       this.startLoop();
     } else if (!this.state.playing) {
       this.stepSimulation(0);
+      // stepSimulation already synced derived views, but a mode-only change (section plane,
+      // perspective/orthographic) still needs a frame; requestRender is a no-op while playing.
       this.requestRender();
     }
   }
@@ -1109,13 +1159,31 @@ export class DecoderViewport {
     );
   }
 
-  private rebuildRelationshipOverlay(): void {
+  /** Disposes every GPU resource owned by the relationship overlay and drops the scene nodes. */
+  private teardownRelationshipOverlay(): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
     for (const child of this.relationshipGroup.children) {
       const mesh = child as THREE.Mesh;
-      mesh.geometry?.dispose();
-      (mesh.material as THREE.Material | undefined)?.dispose();
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((m) => materials.add(m));
+      else if (mat) materials.add(mat);
     }
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
     this.relationshipGroup.clear();
+  }
+
+  /**
+   * Full structural rebuild of the relationship tubes. Endpoints use live world positions, so they
+   * always reflect the composite transform (base + simulation + explosion). The section clip plane
+   * only applies to component materials: these tubes intentionally keep their own unclipped
+   * MeshBasicMaterial, so the endpoints stay in world space even while sectioning is enabled.
+   */
+  private rebuildRelationshipOverlay(): void {
+    this.teardownRelationshipOverlay();
+    this.relationshipEndpoints.clear();
     const show = this.state.showRelationships || this.state.examinationMode === 'relationship_trace';
     this.relationshipGroup.visible = show;
     if (!show) return;
@@ -1124,12 +1192,14 @@ export class DecoderViewport {
       ? traceComponentRelationships(this.project, this.state.selectedComponentId)
       : null;
 
-    const worldMap = new Map<string, THREE.Vector3>();
+    // World positions must be read after every composite transform write has flushed to matrixWorld.
     this.modelRoot.updateMatrixWorld(true);
+    const worldMap = new Map<string, THREE.Vector3>();
     for (const [id, obj] of this.componentObjects.entries()) {
       const v = new THREE.Vector3();
       obj.getWorldPosition(v);
       worldMap.set(id, v);
+      this.relationshipEndpoints.set(id, v.clone());
     }
 
     const loopIds = findLoopRelationshipIds(this.project.relationships);
@@ -1158,6 +1228,26 @@ export class DecoderViewport {
       });
       for (const geo of flowLineGeometries(curve, style, highlighted ? 0.014 : 0.007)) {
         this.relationshipGroup.add(new THREE.Mesh(geo, mat));
+      }
+    }
+  }
+
+  /**
+   * Rebuilds the relationship overlay only when an endpoint has drifted from the positions the
+   * current tubes were built from. Movement below the epsilon (sub-millimetre damping jitter) keeps
+   * the existing geometry, so explosion animation and playback do not trigger unconditional rebuilds.
+   */
+  private refreshRelationshipOverlayIfMoved(): void {
+    if (!this.relationshipGroup.visible || this.relationshipEndpoints.size === 0) return;
+    this.modelRoot.updateMatrixWorld(true);
+    const v = new THREE.Vector3();
+    for (const [id, obj] of this.componentObjects.entries()) {
+      const previous = this.relationshipEndpoints.get(id);
+      if (!previous) continue;
+      obj.getWorldPosition(v);
+      if (v.distanceToSquared(previous) > DecoderViewport.RELATIONSHIP_REFRESH_EPSILON ** 2) {
+        this.rebuildRelationshipOverlay();
+        return;
       }
     }
   }
@@ -1253,11 +1343,23 @@ export class DecoderViewport {
     this.updateSelectionOutline();
   }
 
-  /** Feeds the selected and highlighted parts to the outline pass. */
+  /**
+   * Feeds the selected and highlighted parts to the outline pass. The mesh collection only depends
+   * on the selection/highlight set — the pass re-renders those meshes from their live world matrices
+   * every frame, so moving parts carry their outline with them without any re-collection here.
+   */
   private updateSelectionOutline(): void {
     if (!this.outlinePass) return;
     const selId = this.state.selectedComponentId;
     const ids = new Set([...(selId ? [selId] : []), ...this.state.highlightedComponentIds]);
+    const signature = [...ids].sort().join('|');
+    if (signature === this.outlineSelectionSignature) return;
+    this.outlineSelectionSignature = signature;
+
+    if (ids.size === 0) {
+      this.outlinePass.selectedObjects = [];
+      return;
+    }
     const meshes: THREE.Object3D[] = [];
     for (const id of ids) {
       const obj = this.componentObjects.get(id);
@@ -1273,6 +1375,37 @@ export class DecoderViewport {
       collect(obj);
     }
     this.outlinePass.selectedObjects = meshes;
+  }
+
+  /**
+   * Re-synchronises every view derived from object placement against the composite position
+   * (base transform + simulation displacement + hierarchical explosion offset). Called after the
+   * composite transform is written in stepSimulation() and after transform-gizmo edits, and once per
+   * rendered frame so camera-only changes keep DOF focus correct. Each refresh is gated:
+   *   - matrixWorld flush is cheap relative to a draw and required for correct world reads,
+   *   - the outline set re-collects only when the selection/highlight set changes,
+   *   - relationship tubes rebuild only when an endpoint actually drifts,
+   *   - DOF focus recomputes only while the bokeh pass is enabled.
+   */
+  private syncDerivedSpatialViews(): void {
+    this.modelRoot.updateMatrixWorld(true);
+    this.updateSelectionOutline();
+    this.refreshRelationshipOverlayIfMoved();
+    this.syncDofFocus();
+  }
+
+  /** Focuses depth of field on the selected part's composite position, else the orbit target. */
+  private syncDofFocus(): void {
+    if (!this.bokehPass || !this.bokehPass.enabled) return;
+    let focusDist = this.camera.position.distanceTo(this.controls.target);
+    if (this.state.selectedComponentId) {
+      const selObj = this.componentObjects.get(this.state.selectedComponentId);
+      if (selObj) {
+        selObj.getWorldPosition(_tmpCenter);
+        focusDist = this.camera.position.distanceTo(_tmpCenter);
+      }
+    }
+    (this.bokehPass.uniforms as Record<string, THREE.IUniform>)['focus'].value = Math.max(0.2, focusDist);
   }
 
   private applySectionPlane(): void {
@@ -1303,6 +1436,20 @@ export class DecoderViewport {
     this.clipPlane.constant = sec.position * 2 * dir;
   }
 
+  /** Explosion amount the damped currentExplosion is converging towards. */
+  private targetExplosionAmount(): number {
+    return this.state.examinationMode === 'exploded' ? Math.max(0.45, this.state.explosion) : this.state.explosion;
+  }
+
+  /**
+   * While paused, explosion slider changes converge through the same damping used during playback.
+   * Without continued frames the parts (and their outline/line endpoints) would freeze short of the
+   * slider position, so on-demand rendering keeps requesting frames until the damping settles.
+   */
+  private isExplosionSettling(): boolean {
+    return !this.state.playing && Math.abs(this.currentExplosion - this.targetExplosionAmount()) > 0.001;
+  }
+
   public stepSimulation(dt: number): EvaluatedSimulationState {
     if (this.state.playing && dt > 0) {
       this.state.time += dt * this.state.playbackSpeed;
@@ -1319,8 +1466,7 @@ export class DecoderViewport {
       throw error;
     }
 
-    const targetExp =
-      this.state.examinationMode === 'exploded' ? Math.max(0.45, this.state.explosion) : this.state.explosion;
+    const targetExp = this.targetExplosionAmount();
     this.currentExplosion = this.isSoftwareGl
       ? targetExp
       : THREE.MathUtils.damp(this.currentExplosion, targetExp, 7, Math.max(0.016, dt));
@@ -1332,23 +1478,12 @@ export class DecoderViewport {
 
       const beh = simState.transforms[comp.id];
       const expOffset = computeHierarchicalExplosionOffset(comp, this.currentExplosion, this.explosionPlan);
-
-      obj.position.set(
-        base.pos[0] + (beh?.position_x ?? 0) + expOffset[0],
-        base.pos[1] + (beh?.position_y ?? 0) + expOffset[1],
-        base.pos[2] + (beh?.position_z ?? 0) + expOffset[2],
-      );
-      obj.rotation.set(
-        base.rot[0] + (beh?.rotation_x ?? 0),
-        base.rot[1] + (beh?.rotation_y ?? 0),
-        base.rot[2] + (beh?.rotation_z ?? 0),
-      );
-      const su = beh?.scale_uniform ?? 1;
-      obj.scale.set(
-        base.scale[0] * (beh?.scale_x ?? 1) * su,
-        base.scale[1] * (beh?.scale_y ?? 1) * su,
-        base.scale[2] * (beh?.scale_z ?? 1) * su,
-      );
+      // Composite position = base transform + simulation displacement + explosion offset.
+      // This write is the single source of truth consumed by every derived view below.
+      const composite = computeCompositeTransform(base, beh, expOffset);
+      obj.position.set(...composite.pos);
+      obj.rotation.set(...composite.rot);
+      obj.scale.set(...composite.scale);
 
       if (beh?.visible !== undefined) {
         obj.visible = beh.visible !== 0 && !this.state.hiddenComponentIds.includes(comp.id);
@@ -1381,18 +1516,9 @@ export class DecoderViewport {
       this.showsInterior() ? undefined : this.sealedHeatEffectIds,
     );
 
-    // Update DOF focal distance dynamically when enabled
-    if (this.bokehPass && this.bokehPass.enabled) {
-      let focusDist = this.camera.position.distanceTo(this.controls.target);
-      if (this.state.selectedComponentId) {
-        const selObj = this.componentObjects.get(this.state.selectedComponentId);
-        if (selObj) {
-          selObj.getWorldPosition(_tmpCenter);
-          focusDist = this.camera.position.distanceTo(_tmpCenter);
-        }
-      }
-      (this.bokehPass.uniforms as Record<string, THREE.IUniform>)['focus'].value = Math.max(0.2, focusDist);
-    }
+    // Flush composite positions into matrixWorld and pull the outline, relationship endpoints and
+    // DOF focus onto them before the next render.
+    this.syncDerivedSpatialViews();
 
     // Camera tween damping
     if (this.cameraTweenTarget) {
@@ -1498,13 +1624,16 @@ export class DecoderViewport {
       if (this.disposed) return;
       this.renderDirty = false;
       this.controls.update();
+      // Camera-only changes (orbit, projection switch) still move world-space focus and can expose
+      // drift in derived views, so re-sync against the composite position before every drawn frame.
+      this.syncDerivedSpatialViews();
       this.renderFrame();
       const done = () => {
         this.renderBusy = false;
         const ptNeedsMoreSamples =
           this.shouldUsePathTracer() && this.pathTracer.getStatus(true).samples < this.pathTracer.targetSamples;
-        if (this.renderDirty || this.cameraTweenTarget || ptNeedsMoreSamples) {
-          if (this.cameraTweenTarget) this.stepSimulation(0.016);
+        if (this.renderDirty || this.cameraTweenTarget || ptNeedsMoreSamples || this.isExplosionSettling()) {
+          if (this.cameraTweenTarget || this.isExplosionSettling()) this.stepSimulation(0.016);
           this.requestRender();
         }
       };
@@ -1578,6 +1707,9 @@ export class DecoderViewport {
     window.removeEventListener('resize', this.onResize);
 
     this.outlinePass?.dispose();
+    this.teardownRelationshipOverlay();
+    this.relationshipEndpoints.clear();
+    this.outlineSelectionSignature = '';
     this.pathTracer.dispose();
     this.composer?.dispose();
     this.transformControls.dispose();
