@@ -42,7 +42,9 @@ describe('CSS design tokens', () => {
 
     const undefinedRefs: string[] = []
     for (const file of allFiles) {
-      const rel = path.relative(repoRoot, file)
+      /* Normalise to forward slashes: path.relative yields backslashes on
+         Windows, which would make the src/data/ skip below miss. */
+      const rel = path.relative(repoRoot, file).split(path.sep).join('/')
       /* Skip static changelog/blog prose data files that mention `var(--color-*)` in markdown */
       if (rel.startsWith('src/data/')) continue
       const content = readFileSync(file, 'utf8')

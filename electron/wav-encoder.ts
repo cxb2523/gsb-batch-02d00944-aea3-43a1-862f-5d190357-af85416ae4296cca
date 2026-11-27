@@ -41,9 +41,12 @@ export function encodeWav(
   // --- Convert float32 [-1, 1] to int16 [-32768, 32767] ---
   let offset = headerLength
   for (let i = 0; i < numSamples; i++) {
-    // Clamp to [-1, 1] range
-    const clamped = Math.max(-1, Math.min(1, float32[i]))
-    // Scale to int16 range
+    const sample = float32[i]
+    // Clamp to [-1, 1] range. NaN is not clamped by min/max, so treat it as
+    // silence — otherwise it reaches writeInt16LE and throws ERR_OUT_OF_RANGE.
+    const clamped = Number.isFinite(sample) ? Math.max(-1, Math.min(1, sample)) : 0
+    // Scale to int16 range: negative values use the full 32768 magnitude,
+    // positive values the symmetric 32767 maximum.
     const int16 = clamped < 0 ? clamped * 32768 : clamped * 32767
     buffer.writeInt16LE(Math.round(int16), offset)
     offset += bytesPerSample
