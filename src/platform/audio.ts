@@ -96,7 +96,14 @@ export class WebAudioPlayer implements SoundPlayer {
   private readonly createContext: () => AudioContextLike
   private readonly delay: (ms: number) => Promise<void>
   private readonly customBuffers = new Map<string, AudioBufferLike>()
-  private readonly pendingCustom = new Map<string, Promise<void>>()
+  /** 全局单调提交序号：每次 register/unregister 调用时领取。 */
+  private customSeq = 0
+  /**
+   * 每个自定义键最新一次提交的序号。成功解码只有在其序号仍是该键的最新
+   * 提交时才写入缓存：先发起的慢解码不会覆盖后发起的提交；最新一次提交
+   * 解码失败时，更早的慢解码同样失效，缓存保持原有可用音频。
+   */
+  private readonly customLatest = new Map<string, number>()
   /** 正在播放中的声音：合成的 oscillator 与其绝对起始时刻（用于提前停止）。 */
   private readonly activeSounds = new Map<string, ActiveSound>()
   /** 每个在飞声音的结束信号：stop 时立即触发，使 play() 提前 resolve。 */
@@ -214,30 +221,43 @@ export class WebAudioPlayer implements SoundPlayer {
 
   /**
    * 解码音频 blob（File 亦满足 Blob 结构）为可播放 buffer，并以 `key`
-   * 注册到播放器。之后 `play(key)` 直接播放该 buffer。解码失败抛错，由调用方
-   * 决定降级策略（保持原分配不变）。同 key 重复解码会覆盖旧值。
+   * 注册到播放器。之后 `play(key)` 直接播放该 buffer。
+   *
+   * 并发语义：调用时同步领取一个单调提交序号并登记为该键的最新提交；解码
+   * 完成后只有序号仍是最新提交时才允许写入缓存。于是先发起的慢解码不会回写
+   * 覆盖后发起的提交，同一键最终总是反映最后一次提交；若最后一次提交解码
+   * 失败，更早的慢解码同样失效，缓存保持原有可用音频。解码失败抛错且不触碰
+   * 已有缓存，由调用方决定降级策略（保持原分配不变）。替换正在播放的旧声音
+   * 时会先切断其节点，让对应 play() 立即收尾。
    */
   async registerCustomSound(key: string, blob: Blob): Promise<void> {
-    const previous = this.pendingCustom.get(key)
-    if (previous) await previous
     const ctx = this.ensureContext()
     if (!ctx) throw new Error('bell-notify: audio unavailable, cannot decode custom sound')
-    const task = (async () => {
-      const data = await blob.arrayBuffer()
-      const buffer = await ctx.decodeAudioData(data)
-      this.customBuffers.set(key, buffer)
-    })()
-    this.pendingCustom.set(key, task)
-    try {
-      await task
-    } finally {
-      if (this.pendingCustom.get(key) === task) this.pendingCustom.delete(key)
-    }
+    // ensureContext 同步完成，故在此同步领取序号，仍严格按调用顺序裁决。
+    const seq = this.claimCustomSeq()
+    this.customLatest.set(key, seq)
+    const data = await blob.arrayBuffer()
+    const buffer = await ctx.decodeAudioData(data)
+    if (this.customLatest.get(key) !== seq) return // 已被更新的提交取代（或已还原）
+    this.customBuffers.set(key, buffer)
+    // 替换正在播放的旧声音：切断旧节点并让旧的 play() 提前 resolve。
+    this.stop(key)
   }
 
-  /** 移除自定义 buffer（对应分配被还原为默认时调用）。 */
+  /**
+   * 移除自定义 buffer（对应分配被还原为默认时调用）。推进该键的最新提交
+   * 序号，使所有在飞解码失效——还原之后再落地的旧解码不会把缓存写回来；
+   * 同时切断正在播放的声音，让当前播放立即结束。
+   */
   unregisterCustomSound(key: string): void {
+    this.customLatest.set(key, this.claimCustomSeq())
     this.customBuffers.delete(key)
+    this.stop(key)
+  }
+
+  private claimCustomSeq(): number {
+    this.customSeq += 1
+    return this.customSeq
   }
 
   private async playBuffer(buffer: AudioBufferLike, soundId: string): Promise<void> {
@@ -288,7 +308,8 @@ export class WebAudioPlayer implements SoundPlayer {
     this.unavailable = false
     this.warnedSuspended = false
     this.customBuffers.clear()
-    this.pendingCustom.clear()
+    this.customLatest.clear()
+    this.customSeq = 0
     this.activeSounds.clear()
     this.stopWaiters.clear()
     if (ctx && ctx.state !== 'closed') {

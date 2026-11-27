@@ -234,6 +234,8 @@ function setup(
   }
 
   // 启动时加载既有自定义音源并解码注册（幂等；解码失败静默跳过，保留分配）。
+  // 加载期间分配可能被上传/还原改写：每次 await 后都重新核对分配仍指向该键，
+  // 避免慢加载把已被还原或换掉的旧音频重新注册进播放器。
   const loadCustomSounds = (): void => {
     if (soundStore === null) return
     for (const entry of TOGGLEABLE_EVENTS) {
@@ -242,7 +244,9 @@ function setup(
       void (async () => {
         try {
           const blob = await soundStore.get(key)
-          if (blob) await player.registerCustomSound(key, blob)
+          if (blob === null || assignments.getKey(entry.event) !== key) return
+          await player.registerCustomSound(key, blob)
+          if (assignments.getKey(entry.event) !== key) player.unregisterCustomSound(key)
         } catch (error) {
           console.warn('[dsh-bell-notify] load custom sound failed:', error)
         }

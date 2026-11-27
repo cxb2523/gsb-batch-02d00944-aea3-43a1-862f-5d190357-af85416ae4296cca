@@ -41,7 +41,7 @@ class FakeContext {
   close = vi.fn(async () => {
     this.state = 'closed'
   })
-  decodeAudioData = vi.fn(async () => ({ duration: 0.5 }))
+  decodeAudioData = vi.fn<(data: ArrayBuffer) => Promise<{ duration: number }>>(async () => ({ duration: 0.5 }))
   createOscillator() {
     const osc = new FakeOscillator()
     this.oscillators.push(osc)
@@ -60,6 +60,48 @@ class FakeContext {
 }
 
 const noDelay = async () => {}
+
+/** 每个标记对应一个已解码的 buffer 对象，便于断言「最终播放的是哪一个」。 */
+const DECODED = new Map<string, { duration: number; tag: string }>()
+
+/** 造一个带标记的假 Blob：解码时据标记产出可区分的 buffer。 */
+function blobOf(tag: string): Blob & { tag: string } {
+  const blob = {
+    tag,
+    arrayBuffer: async () => new TextEncoder().encode(tag).buffer as ArrayBuffer,
+  }
+  return blob as unknown as Blob & { tag: string }
+}
+
+/**
+ * 可控解码器：decodeAudioData 返回的 Promise 由测试显式 resolve，用来精确
+ * 复现「先发起、后完成」的竞态。每个解码请求记录其原始 ArrayBuffer 文本，
+ * 以便把 resolve 对应到具体标记。
+ */
+function deferringDecode() {
+  const waiters = new Map<string, () => void>()
+  const decode = vi.fn((data: ArrayBuffer) => {
+    const tag = new TextDecoder().decode(data)
+    return new Promise<{ duration: number; tag: string }>((resolve) => {
+      const buffer = { duration: 0.5, tag }
+      DECODED.set(tag, buffer)
+      waiters.set(tag, () => resolve(buffer))
+    })
+  })
+  return {
+    decode,
+    /** 等到对应解码请求真正发出（blob.arrayBuffer 是异步的）后再放行。 */
+    async resolve(tag: string) {
+      for (let i = 0; i < 50 && !waiters.has(tag); i++) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
+      const waiter = waiters.get(tag)
+      if (waiter === undefined) throw new Error(`no pending decode for ${tag}`)
+      waiters.delete(tag)
+      waiter()
+    },
+  }
+}
 
 function makePlayer(ctxFactory: () => FakeContext, options: { masterVolume?: number } = {}) {
   const player = new WebAudioPlayer({
@@ -202,6 +244,138 @@ describe('WebAudioPlayer', () => {
     await expect(player.registerCustomSound('custom:x', blob)).rejects.toThrow(/decode failed/)
     await player.play('custom:x')
     expect(ctx.sources).toHaveLength(0)
+  })
+
+  it('解码失败不会破坏已有的自定义缓存（保持原分配）', async () => {
+    const ctx = new FakeContext()
+    const { player } = makePlayer(() => ctx)
+    const good = { arrayBuffer: async () => new ArrayBuffer(0) } as Blob
+    await player.registerCustomSound('custom:x', good)
+    ctx.decodeAudioData = vi.fn(async () => {
+      throw new Error('decode failed')
+    })
+    const bad = { arrayBuffer: async () => new ArrayBuffer(0) } as Blob
+    await expect(player.registerCustomSound('custom:x', bad)).rejects.toThrow(/decode failed/)
+    // 旧 buffer 仍在：play 仍走 buffer 路径，未退化成未知 key。
+    await player.play('custom:x')
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0]!.start).toHaveBeenCalled()
+  })
+
+  it('同一键并发注册时以最后提交为准，先发起的慢解码不回写覆盖', async () => {
+    const ctx = new FakeContext()
+    const decode = deferringDecode()
+    ctx.decodeAudioData = decode.decode
+    const { player } = makePlayer(() => ctx)
+    const slow = player.registerCustomSound('custom:x', blobOf('slow'))
+    const fast = player.registerCustomSound('custom:x', blobOf('fast'))
+    // 后发起的先落地；再让先发起的慢解码完成。
+    decode.resolve('fast')
+    await fast
+    decode.resolve('slow')
+    await slow
+    await player.play('custom:x')
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0]!.buffer).toBe(DECODED.get('fast'))
+  })
+
+  it('先发起的慢解码即使更晚完成也不会覆盖更早完成的更新提交', async () => {
+    const ctx = new FakeContext()
+    const decode = deferringDecode()
+    ctx.decodeAudioData = decode.decode
+    const { player } = makePlayer(() => ctx)
+    const slow = player.registerCustomSound('custom:x', blobOf('old'))
+    const fast = player.registerCustomSound('custom:x', blobOf('new'))
+    decode.resolve('new') // 第二次提交先落地
+    await fast
+    decode.resolve('old') // 第一次提交最后才完成
+    await slow
+    await player.play('custom:x')
+    expect(ctx.sources[0]!.buffer).toBe(DECODED.get('new'))
+  })
+
+  it('unregisterCustomSound 使在飞解码失效：还原后不会再把旧音频写回', async () => {
+    const ctx = new FakeContext()
+    const decode = deferringDecode()
+    ctx.decodeAudioData = decode.decode
+    const { player } = makePlayer(() => ctx)
+    const inflight = player.registerCustomSound('custom:x', blobOf('stale'))
+    player.unregisterCustomSound('custom:x')
+    await decode.resolve('stale')
+    await inflight
+    await player.play('custom:x')
+    expect(ctx.sources).toHaveLength(0) // 未知 key 静默返回，未播放任何 buffer
+  })
+
+  it('最新提交解码失败时，更早的在飞慢解码也失效，缓存保留原有音频', async () => {
+    const ctx = new FakeContext()
+    // 先成功注册一份旧音频。
+    const base = { duration: 0.5, tag: 'base' }
+    DECODED.set('base', base)
+    ctx.decodeAudioData = vi.fn(async () => base)
+    const { player } = makePlayer(() => ctx)
+    await player.registerCustomSound('custom:x', blobOf('base'))
+
+    const decode = deferringDecode()
+    ctx.decodeAudioData = vi.fn(async (data: ArrayBuffer) => {
+      const tag = new TextDecoder().decode(data)
+      if (tag === 'broken') throw new Error('decode failed')
+      return decode.decode(data)
+    })
+    const slow = player.registerCustomSound('custom:x', blobOf('slow'))
+    await expect(player.registerCustomSound('custom:x', blobOf('broken'))).rejects.toThrow(/decode failed/)
+    // 更早发起的慢解码此时才完成，但已被失败的最新提交取代。
+    await decode.resolve('slow')
+    await slow
+
+    await player.play('custom:x')
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0]!.buffer).toBe(DECODED.get('base'))
+  })
+
+  it('unregisterCustomSound 立即切断正在播放的自定义声音', async () => {
+    const ctx = new FakeContext()
+    const hanging = new WebAudioPlayer({
+      createContext: () => ctx,
+      delay: () => new Promise<void>(() => {}),
+    })
+    await hanging.registerCustomSound('custom:x', blobOf('x'))
+    const pending = hanging.play('custom:x')
+    await Promise.resolve()
+    expect(ctx.sources).toHaveLength(1)
+    hanging.unregisterCustomSound('custom:x')
+    await expect(pending).resolves.toBeUndefined()
+    expect(ctx.sources[0]!.stop).toHaveBeenCalled()
+  })
+
+  it('替换自定义声音时切断仍在播放的旧节点，让旧 play() 收尾', async () => {
+    const ctx = new FakeContext()
+    const decode = deferringDecode()
+    ctx.decodeAudioData = decode.decode
+    const hanging = new WebAudioPlayer({
+      createContext: () => ctx,
+      delay: () => new Promise<void>(() => {}),
+    })
+    const first = hanging.registerCustomSound('custom:x', blobOf('one'))
+    await decode.resolve('one')
+    await first
+    const pending = hanging.play('custom:x')
+    await Promise.resolve()
+    expect(ctx.sources).toHaveLength(1)
+
+    // 新上传解码完成后替换缓存，并立即停掉仍在播放的旧 source。
+    const second = hanging.registerCustomSound('custom:x', blobOf('two'))
+    await decode.resolve('two')
+    await second
+    await expect(pending).resolves.toBeUndefined()
+    expect(ctx.sources[0]!.stop).toHaveBeenCalled()
+
+    const replay = hanging.play('custom:x')
+    await Promise.resolve()
+    expect(ctx.sources).toHaveLength(2)
+    expect(ctx.sources[1]!.buffer).toBe(DECODED.get('two'))
+    hanging.stop('custom:x')
+    await expect(replay).resolves.toBeUndefined()
   })
 
   it('AudioContext 不可用时 registerCustomSound 抛错', async () => {
