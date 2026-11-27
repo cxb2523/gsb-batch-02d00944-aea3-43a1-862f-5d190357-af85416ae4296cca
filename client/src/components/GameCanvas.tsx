@@ -7,6 +7,12 @@ import { Engine } from "@babylonjs/core/Engines/engine";
 import { ArrowUp, Crosshair, Keyboard, Play, RotateCcw } from "lucide-react";
 import { createGameScene, type GameHandle } from "@/game/scene";
 import { assets } from "@/game/assets";
+import {
+  applyAudioSettings,
+  playFlapSound,
+  stopAudio,
+  syncAmbientPlayback,
+} from "@/game/audio";
 import type { FlightState } from "@/game/GameWorld";
 import CustomizationStudio from "./CustomizationStudio";
 import {
@@ -23,10 +29,16 @@ const initialCustomization: CustomizationSnapshot = {
 export default function GameCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const startedRef = useRef(false);
+  const gameHandleRef = useRef<GameHandle | null>(null);
   const [flight, setFlight] = useState<FlightState>(initialState);
   const [customization, setCustomization] = useState<CustomizationSnapshot>(initialCustomization);
+  const customizationRef = useRef(customization);
+  customizationRef.current = customization;
   const ambientAudioRef = useRef<HTMLAudioElement>(null);
   const flapAudioRef = useRef<HTMLAudioElement>(null);
+
+  const ambientUrl = customization.assets.ambientAudio?.url ?? null;
+  const flapUrl = customization.assets.flapAudio?.url ?? null;
 
   useEffect(() => {
     const onState = (event: Event) => {
@@ -36,43 +48,52 @@ export default function GameCanvas() {
     return () => window.removeEventListener("aeroflap:state", onState);
   }, []);
 
+  // Panel changes reach the live scene first; HUD-affecting effects below run after.
+  // Applying is idempotent, so repeats of the same snapshot are cheap no-ops.
   useEffect(() => {
-    window.dispatchEvent(
-      new CustomEvent<CustomizationSnapshot>("aeroflap:customization", {
-        detail: customization,
-      }),
-    );
+    gameHandleRef.current?.applyCustomization(customization);
   }, [customization]);
 
+  // Volume/mute apply to both elements; muting silences any in-flight sound at once.
   useEffect(() => {
-    const ambient = ambientAudioRef.current;
-    const flap = flapAudioRef.current;
-    if (ambient) {
-      ambient.volume = customization.settings.volume;
-      ambient.muted = customization.settings.muted;
+    applyAudioSettings(ambientAudioRef.current, customization.settings);
+    applyAudioSettings(flapAudioRef.current, customization.settings);
+    if (customization.settings.muted) {
+      stopAudio(ambientAudioRef.current);
+      stopAudio(flapAudioRef.current);
     }
-    if (flap) {
-      flap.volume = customization.settings.volume;
-      flap.muted = customization.settings.muted;
-    }
-  }, [customization.settings.muted, customization.settings.volume]);
+  }, [customization.settings]);
+
+  // Swapping or clearing a source stops the previous stream immediately,
+  // even if it was mid-loop when the panel changed.
+  useEffect(() => {
+    const element = ambientAudioRef.current;
+    return () => stopAudio(element);
+  }, [ambientUrl]);
+  useEffect(() => {
+    const element = flapAudioRef.current;
+    return () => stopAudio(element);
+  }, [flapUrl]);
+
+  // The ambient track loops only while a run is actively playing.
+  useEffect(() => {
+    syncAmbientPlayback(ambientAudioRef.current, {
+      phase: flight.phase,
+      muted: customization.settings.muted,
+      hasSource: Boolean(ambientUrl),
+    });
+  }, [flight.phase, customization.settings.muted, ambientUrl]);
 
   useEffect(() => {
     const onFlap = () => {
-      if (customization.settings.muted) return;
-      const ambient = ambientAudioRef.current;
-      if (ambient && customization.assets.ambientAudio?.url) {
-        void ambient.play().catch(() => undefined);
-      }
-      const flap = flapAudioRef.current;
-      if (flap && customization.assets.flapAudio?.url) {
-        flap.currentTime = 0;
-        void flap.play().catch(() => undefined);
-      }
+      playFlapSound(flapAudioRef.current, {
+        muted: customization.settings.muted,
+        hasSource: Boolean(flapUrl),
+      });
     };
     window.addEventListener("aeroflap:flap", onFlap);
     return () => window.removeEventListener("aeroflap:flap", onFlap);
-  }, [customization]);
+  }, [customization.settings.muted, flapUrl]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -93,6 +114,10 @@ export default function GameCanvas() {
         return;
       }
       handle = gameHandle;
+      gameHandleRef.current = gameHandle;
+      // The scene is created asynchronously; push whatever the panel currently
+      // holds so the world never runs on a stale startup snapshot.
+      gameHandle.applyCustomization(customizationRef.current);
       engine.runRenderLoop(() => gameHandle.scene.render());
       engine.resize();
       gameHandle.resize();
@@ -106,7 +131,10 @@ export default function GameCanvas() {
 
     return () => {
       active = false;
+      gameHandleRef.current = null;
       window.removeEventListener("resize", onResize);
+      stopAudio(ambientAudioRef.current);
+      stopAudio(flapAudioRef.current);
       handle?.dispose();
       engine.dispose();
       startedRef.current = false;
@@ -209,8 +237,8 @@ export default function GameCanvas() {
           <span>stay inside the skyway</span>
         </footer>
       </section>
-      <audio ref={ambientAudioRef} src={customization.assets.ambientAudio?.url} loop preload="metadata" />
-      <audio ref={flapAudioRef} src={customization.assets.flapAudio?.url} preload="auto" />
+      <audio ref={ambientAudioRef} src={ambientUrl ?? undefined} loop preload="metadata" />
+      <audio ref={flapAudioRef} src={flapUrl ?? undefined} preload="auto" />
       <CustomizationStudio onChange={setCustomization} />
     </main>
   );

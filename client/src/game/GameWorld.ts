@@ -31,6 +31,7 @@ type GatePair = {
   gapSize: number;
   scored: boolean;
   bodyMaterials: [StandardMaterial, StandardMaterial];
+  capMaterial: StandardMaterial;
 };
 
 const CONFIG = {
@@ -98,9 +99,6 @@ export class GameWorld {
   };
 
   private readonly onOverlayFlap = () => this.flap();
-  private readonly onCustomization = (event: Event) => {
-    this.applyCustomization((event as CustomEvent<CustomizationSnapshot>).detail);
-  };
 
   constructor(scene: Scene, canvas: HTMLCanvasElement, camera: FreeCamera) {
     this.scene = scene;
@@ -118,7 +116,6 @@ export class GameWorld {
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("keydown", this.onKeyDown, { passive: false });
     window.addEventListener("aeroflap:flap", this.onOverlayFlap);
-    window.addEventListener("aeroflap:customization", this.onCustomization);
 
     if (this.demoMode) {
       this.phase = "playing";
@@ -158,10 +155,7 @@ export class GameWorld {
 
     while (this.gates.length && this.gates[0].x < -this.viewportWidth / 2 - 2) {
       const oldGate = this.gates.shift();
-      oldGate?.top.dispose();
-      oldGate?.bottom.dispose();
-      oldGate?.topCap.dispose();
-      oldGate?.bottomCap.dispose();
+      if (oldGate) this.disposeGate(oldGate);
     }
 
     const tail = this.gates[this.gates.length - 1];
@@ -196,21 +190,31 @@ export class GameWorld {
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("aeroflap:flap", this.onOverlayFlap);
-    window.removeEventListener("aeroflap:customization", this.onCustomization);
+    this.clearCustomPlane();
+    this.gates.splice(0).forEach((gate) => this.disposeGate(gate));
     this.materials.forEach((material) => material.dispose());
   }
 
-  private createMaterial(name: string, color: Color3, alpha = 1) {
+  private disposeGate(gate: GatePair) {
+    gate.top.dispose();
+    gate.bottom.dispose();
+    gate.topCap.dispose();
+    gate.bottomCap.dispose();
+    gate.bodyMaterials.forEach((material) => material.dispose());
+    gate.capMaterial.dispose();
+  }
+
+  private createMaterial(name: string, color: Color3, alpha = 1, track = true) {
     const material = new StandardMaterial(name, this.scene);
     material.disableLighting = true;
     material.emissiveColor = color;
     material.diffuseColor = color;
     material.alpha = alpha;
-    this.materials.push(material);
+    if (track) this.materials.push(material);
     return material;
   }
 
-  private createTexturedMaterial(name: string, url: string) {
+  private createTexturedMaterial(name: string, url: string, track = true) {
     const material = new StandardMaterial(name, this.scene);
     material.disableLighting = true;
     material.emissiveColor = Color3.White();
@@ -220,7 +224,7 @@ export class GameWorld {
     material.diffuseTexture = texture;
     material.opacityTexture = texture;
     material.useAlphaFromDiffuseTexture = true;
-    this.materials.push(material);
+    if (track) this.materials.push(material);
     return material;
   }
 
@@ -253,12 +257,7 @@ export class GameWorld {
   }
 
   private resetScene() {
-    this.gates.splice(0).forEach((gate) => {
-      gate.top.dispose();
-      gate.bottom.dispose();
-      gate.topCap.dispose();
-      gate.bottomCap.dispose();
-    });
+    this.gates.splice(0).forEach((gate) => this.disposeGate(gate));
     this.score = 0;
     this.playerY = 0;
     this.velocity = 0;
@@ -297,9 +296,9 @@ export class GameWorld {
     const gapSize = (fixedGap ?? Math.max(6.25, 7.55 - this.score * 0.045)) * this.gapMultiplier;
     const sequenceAngle = sequence * 2.13 + 0.85;
     const gapCenter = fixedCenter ?? Math.sin(sequenceAngle) * 2.9;
-    const topMaterial = this.createMaterial(`gate-top-${sequence}`, this.gateColor);
-    const bottomMaterial = this.createMaterial(`gate-bottom-${sequence}`, this.gateColor);
-    const capMaterial = this.createMaterial(`gate-cap-${sequence}`, COLORS.ivory);
+    const topMaterial = this.createMaterial(`gate-top-${sequence}`, this.gateColor, 1, false);
+    const bottomMaterial = this.createMaterial(`gate-bottom-${sequence}`, this.gateColor, 1, false);
+    const capMaterial = this.createMaterial(`gate-cap-${sequence}`, COLORS.ivory, 1, false);
     const top = MeshBuilder.CreateBox(`gate-top-${sequence}`, { width: CONFIG.obstacleWidth, height: 1, depth: 0.7 }, this.scene);
     const bottom = MeshBuilder.CreateBox(`gate-bottom-${sequence}`, { width: CONFIG.obstacleWidth, height: 1, depth: 0.7 }, this.scene);
     const topCap = MeshBuilder.CreateBox(`gate-top-cap-${sequence}`, { width: CONFIG.obstacleWidth + 0.16, height: 0.22, depth: 0.76 }, this.scene);
@@ -319,6 +318,7 @@ export class GameWorld {
       gapSize,
       scored: false,
       bodyMaterials: [topMaterial, bottomMaterial],
+      capMaterial,
     };
     this.gates.push(gate);
     this.positionGate(gate);
@@ -380,7 +380,13 @@ export class GameWorld {
     }
   }
 
-  private applyCustomization(snapshot: CustomizationSnapshot) {
+  /**
+   * Applies a customization snapshot to the live scene. Idempotent: re-applying
+   * the same snapshot (or the same media URL) never recreates meshes, materials,
+   * or textures. Clearing a slot or switching background mode releases the old
+   * resources immediately, so a restarted run always matches the panel.
+   */
+  applyCustomization(snapshot: CustomizationSnapshot) {
     const { settings, assets: customAssets } = snapshot;
     this.accentColor = Color3.FromHexString(settings.accentColor);
     this.gateColor = Color3.FromHexString(settings.gateColor);
@@ -395,15 +401,11 @@ export class GameWorld {
       });
     });
 
-    const customPlaneUrl = customAssets.planeImage?.url;
+    const customPlaneUrl = customAssets.planeImage?.url ?? null;
     if (customPlaneUrl) {
       this.setCustomPlane(customPlaneUrl);
-    } else if (this.customPlaneArt) {
-      this.customPlaneArt.dispose();
-      this.customPlaneMaterial?.dispose();
-      this.customPlaneArt = null;
-      this.customPlaneMaterial = null;
-      this.player.isVisible = true;
+    } else {
+      this.clearCustomPlane();
     }
 
     const usesCustomBackground = settings.backgroundMode !== "default" &&
@@ -412,6 +414,8 @@ export class GameWorld {
           ? customAssets.backgroundImage?.url
           : customAssets.backgroundVideo?.url,
       );
+    // The DOM layer renders custom image/video behind the canvas; the built-in
+    // sky plane must be hidden (not just covered) so the two never stack.
     this.background.isVisible = !usesCustomBackground;
     this.scene.clearColor = usesCustomBackground
       ? new Color4(0, 0, 0, 0)
@@ -420,9 +424,8 @@ export class GameWorld {
 
   private setCustomPlane(url: string) {
     if (this.customPlaneArt?.metadata?.sourceUrl === url) return;
-    this.customPlaneArt?.dispose();
-    this.customPlaneMaterial?.dispose();
-    const material = this.createTexturedMaterial("custom-plane-art", url);
+    this.clearCustomPlane();
+    const material = this.createTexturedMaterial("custom-plane-art", url, false);
     const mesh = MeshBuilder.CreatePlane("custom-plane-art", { width: 1.65, height: 1.24 }, this.scene);
     mesh.position = this.player.position.clone();
     mesh.position.z = -0.15;
@@ -431,6 +434,19 @@ export class GameWorld {
     this.customPlaneArt = mesh;
     this.customPlaneMaterial = material;
     this.player.isVisible = false;
+  }
+
+  private clearCustomPlane() {
+    if (this.customPlaneArt) {
+      this.customPlaneArt.dispose();
+      this.customPlaneArt = null;
+    }
+    if (this.customPlaneMaterial) {
+      // Also releases the uploaded texture so stale art cannot linger in GPU memory.
+      this.customPlaneMaterial.dispose(false, true);
+      this.customPlaneMaterial = null;
+    }
+    this.player.isVisible = true;
   }
 
   private runDemoPilot() {

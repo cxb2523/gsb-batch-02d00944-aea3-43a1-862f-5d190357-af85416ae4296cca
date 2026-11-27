@@ -4,10 +4,13 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Scene } from "@babylonjs/core/scene";
 import type { Engine } from "@babylonjs/core/Engines/engine";
 import { GameWorld } from "./GameWorld";
+import type { CustomizationSnapshot } from "../../../shared/customization";
 
 export type GameHandle = {
   scene: Scene;
   resize: () => void;
+  /** Pushes the latest panel snapshot into the live scene (idempotent). */
+  applyCustomization: (snapshot: CustomizationSnapshot) => void;
   dispose: () => void;
 };
 
@@ -28,6 +31,7 @@ export async function createGameScene(engine: Engine, canvas: HTMLCanvasElement)
   return {
     scene,
     resize: () => world.resize(),
+    applyCustomization: (snapshot) => world.applyCustomization(snapshot),
     dispose: () => {
       world.dispose();
       scene.dispose();
