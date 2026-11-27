@@ -1,6 +1,6 @@
 {
   "schema": "spike-sprint-v2.6-pure-sim-golden-v1",
-  "simVersion": "2.6.0-sim1",
+  "simVersion": "2.6.1-sim2",
   "worldW": 490,
   "worldH": 720,
   "groundY": 561.6,
@@ -35,7 +35,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -56,7 +60,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -77,7 +85,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -104,7 +116,11 @@
           ],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -136,7 +152,11 @@
           ],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "over",
@@ -168,7 +188,11 @@
           ],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         }
       ]
     },
@@ -200,7 +224,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -226,7 +254,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 15
+          "heroCooldownRemaining": 15,
+          "heroCooldownTotal": 26,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -257,7 +289,11 @@
               "h": 49.773501
             }
           ],
-          "heroCooldownRemaining": 11
+          "heroCooldownRemaining": 11,
+          "heroCooldownTotal": 26,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -294,7 +330,11 @@
               "h": 49.773501
             }
           ],
-          "heroCooldownRemaining": 7
+          "heroCooldownRemaining": 7,
+          "heroCooldownTotal": 26,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "over",
@@ -331,7 +371,11 @@
               "h": 49.773501
             }
           ],
-          "heroCooldownRemaining": 5
+          "heroCooldownRemaining": 5,
+          "heroCooldownTotal": 26,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         }
       ]
     },
@@ -363,7 +407,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -389,7 +437,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 20
+          "heroCooldownRemaining": 20,
+          "heroCooldownTotal": 31,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -420,7 +472,11 @@
               "h": 59.173257
             }
           ],
-          "heroCooldownRemaining": 21
+          "heroCooldownRemaining": 21,
+          "heroCooldownTotal": 31,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -457,7 +513,11 @@
               "h": 59.173257
             }
           ],
-          "heroCooldownRemaining": 22
+          "heroCooldownRemaining": 22,
+          "heroCooldownTotal": 31,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -498,7 +558,11 @@
               "h": 59.173257
             }
           ],
-          "heroCooldownRemaining": 23
+          "heroCooldownRemaining": 23,
+          "heroCooldownTotal": 31,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -533,7 +597,11 @@
               "h": 45.70299
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 31,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -570,7 +638,11 @@
               "h": 45.70299
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 30,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -611,7 +683,11 @@
               "h": 45.70299
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 30,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -652,7 +728,11 @@
               "h": 57.245924
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 30,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -689,7 +769,11 @@
               "h": 57.245924
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 30,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "over",
@@ -726,7 +810,11 @@
               "h": 57.245924
             }
           ],
-          "heroCooldownRemaining": 23
+          "heroCooldownRemaining": 23,
+          "heroCooldownTotal": 30,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         }
       ]
     },
@@ -758,7 +846,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -784,7 +876,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -815,7 +911,11 @@
               "h": 59.388446
             }
           ],
-          "heroCooldownRemaining": 29
+          "heroCooldownRemaining": 29,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -852,7 +952,11 @@
               "h": 59.388446
             }
           ],
-          "heroCooldownRemaining": 34
+          "heroCooldownRemaining": 34,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -889,7 +993,11 @@
               "h": 59.388446
             }
           ],
-          "heroCooldownRemaining": 4
+          "heroCooldownRemaining": 4,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -926,7 +1034,11 @@
               "h": 59.388446
             }
           ],
-          "heroCooldownRemaining": 9
+          "heroCooldownRemaining": 9,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -957,7 +1069,11 @@
               "h": 48.950462
             }
           ],
-          "heroCooldownRemaining": 14
+          "heroCooldownRemaining": 14,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -994,7 +1110,11 @@
               "h": 48.950462
             }
           ],
-          "heroCooldownRemaining": 19
+          "heroCooldownRemaining": 19,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1031,7 +1151,11 @@
               "h": 48.950462
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1062,7 +1186,11 @@
               "h": 49.128515
             }
           ],
-          "heroCooldownRemaining": 29
+          "heroCooldownRemaining": 29,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1099,7 +1227,11 @@
               "h": 49.128515
             }
           ],
-          "heroCooldownRemaining": 34
+          "heroCooldownRemaining": 34,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1136,7 +1268,11 @@
               "h": 49.128515
             }
           ],
-          "heroCooldownRemaining": 4
+          "heroCooldownRemaining": 4,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1173,7 +1309,11 @@
               "h": 49.128515
             }
           ],
-          "heroCooldownRemaining": 9
+          "heroCooldownRemaining": 9,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1204,7 +1344,11 @@
               "h": 50.625062
             }
           ],
-          "heroCooldownRemaining": 14
+          "heroCooldownRemaining": 14,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1241,7 +1385,11 @@
               "h": 50.625062
             }
           ],
-          "heroCooldownRemaining": 19
+          "heroCooldownRemaining": 19,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1278,7 +1426,11 @@
               "h": 50.625062
             }
           ],
-          "heroCooldownRemaining": 24
+          "heroCooldownRemaining": 24,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1309,7 +1461,11 @@
               "h": 52.063336
             }
           ],
-          "heroCooldownRemaining": 29
+          "heroCooldownRemaining": 29,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1346,7 +1502,11 @@
               "h": 52.063336
             }
           ],
-          "heroCooldownRemaining": 34
+          "heroCooldownRemaining": 34,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1383,7 +1543,11 @@
               "h": 52.063336
             }
           ],
-          "heroCooldownRemaining": 4
+          "heroCooldownRemaining": 4,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1414,7 +1578,11 @@
               "h": 52.063336
             }
           ],
-          "heroCooldownRemaining": 9
+          "heroCooldownRemaining": 9,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1445,7 +1613,11 @@
               "h": 41.091716
             }
           ],
-          "heroCooldownRemaining": 14
+          "heroCooldownRemaining": 14,
+          "heroCooldownTotal": 35,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         }
       ]
     },
@@ -1477,7 +1649,11 @@
           "enemies": [],
           "pits": [],
           "pipes": [],
-          "heroCooldownRemaining": 0
+          "heroCooldownRemaining": 0,
+          "heroCooldownTotal": 0,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1503,7 +1679,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 31
+          "heroCooldownRemaining": 31,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1529,7 +1709,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 1
+          "heroCooldownRemaining": 1,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1560,7 +1744,11 @@
               "h": 54.653062
             }
           ],
-          "heroCooldownRemaining": 13
+          "heroCooldownRemaining": 13,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1597,7 +1785,11 @@
               "h": 54.653062
             }
           ],
-          "heroCooldownRemaining": 25
+          "heroCooldownRemaining": 25,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1634,7 +1826,11 @@
               "h": 54.653062
             }
           ],
-          "heroCooldownRemaining": 37
+          "heroCooldownRemaining": 37,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1660,7 +1856,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 7
+          "heroCooldownRemaining": 7,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1691,7 +1891,11 @@
               "h": 53.71674
             }
           ],
-          "heroCooldownRemaining": 19
+          "heroCooldownRemaining": 19,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1728,7 +1932,11 @@
               "h": 53.71674
             }
           ],
-          "heroCooldownRemaining": 31
+          "heroCooldownRemaining": 31,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1760,7 +1968,11 @@
               "h": 53.71674
             }
           ],
-          "heroCooldownRemaining": 1
+          "heroCooldownRemaining": 1,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1786,7 +1998,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 13
+          "heroCooldownRemaining": 13,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1817,7 +2033,11 @@
               "h": 40.142208
             }
           ],
-          "heroCooldownRemaining": 25
+          "heroCooldownRemaining": 25,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1854,7 +2074,11 @@
               "h": 40.142208
             }
           ],
-          "heroCooldownRemaining": 37
+          "heroCooldownRemaining": 37,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1886,7 +2110,11 @@
               "h": 40.142208
             }
           ],
-          "heroCooldownRemaining": 7
+          "heroCooldownRemaining": 7,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1918,7 +2146,11 @@
             }
           ],
           "pipes": [],
-          "heroCooldownRemaining": 19
+          "heroCooldownRemaining": 19,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1949,7 +2181,11 @@
               "h": 43.64563
             }
           ],
-          "heroCooldownRemaining": 31
+          "heroCooldownRemaining": 31,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -1980,7 +2216,11 @@
               "h": 43.64563
             }
           ],
-          "heroCooldownRemaining": 1
+          "heroCooldownRemaining": 1,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -2012,7 +2252,11 @@
               "h": 43.64563
             }
           ],
-          "heroCooldownRemaining": 13
+          "heroCooldownRemaining": 13,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -2049,7 +2293,11 @@
               "h": 43.64563
             }
           ],
-          "heroCooldownRemaining": 25
+          "heroCooldownRemaining": 25,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -2080,7 +2328,11 @@
               "h": 44.203868
             }
           ],
-          "heroCooldownRemaining": 37
+          "heroCooldownRemaining": 37,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         },
         {
           "gameState": "playing",
@@ -2111,7 +2363,11 @@
               "h": 44.203868
             }
           ],
-          "heroCooldownRemaining": 7
+          "heroCooldownRemaining": 7,
+          "heroCooldownTotal": 42,
+          "heroCooldownJustReady": false,
+          "roundTimeRemaining": null,
+          "roundTimeTotal": null
         }
       ]
     }

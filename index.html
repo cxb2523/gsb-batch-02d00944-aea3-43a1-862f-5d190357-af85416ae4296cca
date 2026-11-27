@@ -10,6 +10,9 @@
   #hud{position:absolute;top:10px;right:16px;color:#000;font-size:28px;font-weight:bold;text-shadow:1px 1px 0 #fff;letter-spacing:2px;}
   #speedTag{position:absolute;top:64px;right:16px;color:#000;font-size:14px;text-shadow:1px 1px 0 #fff;}
   #timeTag{position:absolute;top:82px;right:16px;color:#000;font-size:14px;text-shadow:1px 1px 0 #fff;}
+  /* 2026-11-28: Remaining round time (multiplayer only); turns red in the final 10 s */
+  #roundTag{position:absolute;top:100px;right:16px;color:#0b3d1f;font-size:15px;font-weight:bold;text-shadow:1px 1px 0 #fff;}
+  #roundTag.urgent{color:#b91c1c;}
   #highScoreTag{position:absolute;top:44px;right:16px;color:#000;font-size:16px;font-weight:bold;text-shadow:1px 1px 0 #fff;}
   #copyrightTag{position:absolute;bottom:2px;left:0;width:100%;text-align:center;color:rgba(255,255,255,0.4);font-size:9px;font-family:sans-serif;pointer-events:none;z-index:5;}
   #startScreen,#gameOverScreen{position:absolute;top:0;left:0;width:100%;height:100%;
@@ -42,6 +45,11 @@
     padding:10px 12px;border-radius:10px;min-width:236px;box-sizing:border-box;}
   .villain-card{background:rgba(20,16,42,0.72);border:2px solid rgba(255,204,0,0.45);}
   .hero-card{background:rgba(16,44,14,0.78);border:2px solid #7fc453;box-shadow:0 0 0 1px rgba(36,92,24,0.6);}
+  /* 2026-11-28: Multiplayer card uses the purple/blue Hero-defender palette */
+  .multiplayer-card{background:rgba(28,16,48,0.82);border:2px solid #a78bfa;box-shadow:0 0 0 1px rgba(90,45,130,0.6);}
+  #playMultiplayerBtn{background:#a78bfa;border-color:#3d1c5a;box-shadow:3px 3px 0 #2e1344;}
+  #playMultiplayerBtn:active{box-shadow:1px 1px 0 #2e1344;}
+  #playMultiplayerBtn .mode-btn-sub{color:#241038;}
   .hero-diff-heading{font-size:10px;font-weight:bold;letter-spacing:1px;color:#b8ef96;margin-top:2px;text-transform:uppercase;}
   #heroDiffBar{display:flex;gap:5px;justify-content:center;flex-wrap:wrap;}
   .diff-pill{margin-top:0;padding:4px 8px;font-size:11px;font-weight:bold;background:rgba(11,15,46,0.88);
@@ -214,6 +222,7 @@
   #highScoreTag{top:calc(44px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));}
   #speedTag{top:calc(64px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));}
   #timeTag{top:calc(82px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));}
+  #roundTag{top:calc(100px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));}
   #soundToggle{top:calc(10px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));}
   #storyToggle{top:calc(10px + env(safe-area-inset-top));left:calc(64px + env(safe-area-inset-left));}
   #exitBtn{top:calc(10px + env(safe-area-inset-top));left:calc(64px + env(safe-area-inset-left));}
@@ -224,6 +233,7 @@
     #highScoreTag{font-size:13px;top:calc(38px + env(safe-area-inset-top));}
     #speedTag{font-size:12px;top:calc(55px + env(safe-area-inset-top));}
     #timeTag{font-size:12px;top:calc(71px + env(safe-area-inset-top));}
+    #roundTag{font-size:12px;top:calc(87px + env(safe-area-inset-top));}
     .mode-buttons{flex-direction:column;width:100%;max-width:340px;}
     .modal-box{width:92vw;max-height:85vh;overflow-y:auto;}
   }
@@ -252,6 +262,8 @@
 <div id="highScoreTag">HIGH SCORE: 00000</div>
 <div id="speedTag">SPEED x1.0</div>
 <div id="timeTag">TIME 00:00</div>
+<!-- 2026-11-28: Multiplayer round countdown; rendered only from sim snapshot fields, never wall clock -->
+<div id="roundTag" style="display:none;">ROUND 120s</div>
 
 <button id="soundToggle" title="Toggle Sound" aria-label="Toggle Sound">
   <svg id="iconSoundOn" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -355,6 +367,13 @@
         <button type="button" id="diffInsane" class="diff-pill" data-diff="insane">INSANE</button>
       </div>
     </div>
+    <!-- 2026-11-28: Timed 120 s multiplayer round; survives to full duration -> timeout win -->
+    <div class="mode-card multiplayer-card">
+      <button id="playMultiplayerBtn" class="mode-btn">
+        <span class="mode-btn-title">MULTIPLAYER &middot; 120s</span>
+        <span class="mode-btn-sub">Jump &amp; trap. Survive the full round.</span>
+      </button>
+    </div>
   </div>
   <button type="button" id="openScoresStartBtn">TOP 10 SCORES</button>
 </div>
@@ -395,6 +414,7 @@
       <button type="button" class="score-tab hero-tab" data-bucket="hero_normal">HERO &middot; NORMAL</button>
       <button type="button" class="score-tab hero-tab" data-bucket="hero_hard">HERO &middot; HARD</button>
       <button type="button" class="score-tab hero-tab" data-bucket="hero_insane">HERO &middot; INSANE</button>
+      <button type="button" class="score-tab" data-bucket="multiplayer">MULTIPLAYER</button>
     </div>
     <div class="score-sort-bar">
       <button type="button" id="sortByScoreBtn" class="score-sort-btn active">TOP SCORES</button>
@@ -650,7 +670,7 @@ loreCloseBtn.addEventListener('click', e=>{
 })(typeof globalThis !== 'undefined' ? globalThis : this, function(){
   'use strict';
 
-  const SIM_VERSION = '2.6.0-sim1';
+  const SIM_VERSION = '2.6.1-sim2';
   const WORLD_W = 490;
   const WORLD_H = 720;
   const GROUND_Y_RATIO = 0.78;
@@ -658,6 +678,9 @@ loreCloseBtn.addEventListener('click', e=>{
   const FIXED_DT = 1 / 60;
   const MP_MAX_TICKS = 7200;
   const MP_RAMP_DURATION_SEC = 120;
+  // 2026-11-28: Multiplayer round length is fixed at 120 s; the countdown is
+  // observable via getSnapshot() and must never be estimated from wall clock.
+  const MP_ROUND_SECONDS = 120;
 
   const RL_NET_SIZES = [21, 64, 64, 5];
   const RL_ACTION_HOLD_MS = [0, 17, 100, 200, 320];
@@ -756,6 +779,8 @@ loreCloseBtn.addEventListener('click', e=>{
     allowHumanJump: true,
     useRlRunner: false,
     rampDurationSec: 600,
+    // 2026-11-28: Modes without a timed round (villain/hero) carry null here.
+    roundDurationSec: null,
     maxTicks: null
   };
 
@@ -781,6 +806,8 @@ loreCloseBtn.addEventListener('click', e=>{
       defaultHeroDiff: 'hard',
       rampDurationSec: MP_RAMP_DURATION_SEC,
       maxTicks: MP_MAX_TICKS,
+      // 2026-11-28: Fixed 120 s round budget; null in other modes = no timeout countdown.
+      roundDurationSec: MP_ROUND_SECONDS,
       endTitle: 'ROUND OVER',
       causeLabels: {
         pit: 'Tumbled into a pit!',
@@ -826,6 +853,16 @@ loreCloseBtn.addEventListener('click', e=>{
     const rampFullSec = activeMode.rampDurationSec || 600;
     const rampHalfSec = rampFullSec / 2;
     const maxTicks = (Number.isInteger(cfg.maxTicks) && cfg.maxTicks > 0) ? cfg.maxTicks : activeMode.maxTicks;
+    // 2026-11-28: Round countdown budget in seconds; null means the mode has no
+    // timed round. An explicit maxTicks override (tests / future rule variants)
+    // drives the same boundary so the observable countdown always reaches 0 on
+    // the exact tick the run ends — never a fabricated or wall-clock value.
+    let roundTimeTotal = (Number.isFinite(activeMode.roundDurationSec) && activeMode.roundDurationSec > 0)
+      ? activeMode.roundDurationSec
+      : null;
+    if(Number.isInteger(cfg.maxTicks) && cfg.maxTicks > 0){
+      roundTimeTotal = cfg.maxTicks * FIXED_DT;
+    }
 
     const state = {
       modeKey,
@@ -844,6 +881,14 @@ loreCloseBtn.addEventListener('click', e=>{
       nextSpawnAt: 60,
       heroCooldownRemaining: 0,
       heroCooldownTotal: 0,
+      // 2026-11-28: One-frame observable edge: true only on the tick whose
+      // cooldown decrement lands exactly on 0 ("just ready"); false while the
+      // cooldown is still counting down and on every subsequent ready tick.
+      heroCooldownJustReady: false,
+      // 2026-11-28: Round countdown observable state (seconds). Both freeze at
+      // their end-of-run values once gameState leaves 'playing'.
+      roundTimeTotal,
+      roundTimeRemaining: roundTimeTotal,
       barrelRoll: 0,
       barrelCatchUp: 0,
       playerStuckTimer: 0,
@@ -955,8 +1000,12 @@ loreCloseBtn.addEventListener('click', e=>{
       else if(kind === 'bush') spawnBush();
       else if(kind === 'enemy') spawnEnemy();
       else return false;
+      // 2026-11-28: Rejected calls (cooldown active or unknown kind) return above
+      // without touching any cooldown field — no reset, no deduction. A successful
+      // placement arms a fresh cooldown and clears the one-frame ready edge.
       state.heroCooldownTotal = Math.round(getBaseSpawnInterval(state.speedMult) * activeMode.cooldownScale);
       state.heroCooldownRemaining = state.heroCooldownTotal;
+      state.heroCooldownJustReady = false;
       if(events) events.push('spawnTrap');
       return true;
     }
@@ -971,10 +1020,21 @@ loreCloseBtn.addEventListener('click', e=>{
 
     function step(){
       const events = [];
+      // 2026-11-28: No world advancement once the run is over — cooldown and
+      // round countdown stay frozen at the values captured at finish time.
       if(state.gameState !== 'playing') return { events, stopCause: state.stopCause };
       const dt = FIXED_DT;
       state.simTicks += 1;
       state.elapsed = state.simTicks * FIXED_DT;
+      // The "just ready" edge is per-tick: recomputed every playing tick below.
+      state.heroCooldownJustReady = false;
+
+      // 2026-11-28: Round countdown accumulates in fixed steps (never wall clock).
+      // It reaches 0 on the same tick the sim hits maxTicks, then finishes with
+      // 'timeout'; the finished snapshot keeps the frozen 0 for the UI to render.
+      if(state.roundTimeTotal !== null){
+        state.roundTimeRemaining = Math.max(0, state.roundTimeTotal - state.elapsed);
+      }
 
       const t = state.elapsed;
       if(t <= rampHalfSec) state.speedMult = 1 + (t / rampHalfSec) * 1;
@@ -993,8 +1053,18 @@ loreCloseBtn.addEventListener('click', e=>{
           spawnObstacle();
         }
       } else if(state.heroCooldownRemaining > 0){
+        // 2026-11-28: Cooldown only ticks while playing (the early return above
+        // guarantees it) and only in trap-placement modes. Mark the exact tick
+        // it lands on 0 so the UI can distinguish "just ready" from "still
+        // cooling" without inferring it from consecutive snapshots.
+        const before = state.heroCooldownRemaining;
         state.heroCooldownRemaining = Math.max(0, state.heroCooldownRemaining - dt * 60);
-        events.push(state.heroCooldownRemaining === 0 ? 'cooldownReady' : 'cooldownUpdate');
+        if(before > 0 && state.heroCooldownRemaining === 0){
+          state.heroCooldownJustReady = true;
+          events.push('cooldownReady');
+        } else {
+          events.push('cooldownUpdate');
+        }
       }
 
       if(activeMode.useRlRunner){
@@ -1114,7 +1184,13 @@ loreCloseBtn.addEventListener('click', e=>{
       if(p.stuck && barrelSpikeRightEdge >= p.x){
         return finish('barrel', events);
       }
-      if(maxTicks !== null && state.simTicks >= maxTicks){
+      // 2026-11-28: Timed round ends exactly when the fixed-step countdown is
+      // exhausted. maxTicks and roundTimeRemaining are derived from the same
+      // tick count, so either condition signals the same timeout boundary.
+      const roundExpired = state.roundTimeTotal !== null && state.roundTimeRemaining <= 0;
+      if(roundExpired || (maxTicks !== null && state.simTicks >= maxTicks)){
+        // Freeze the countdown on the boundary (guards against float residue).
+        if(state.roundTimeTotal !== null) state.roundTimeRemaining = 0;
         return finish('timeout', events);
       }
       return { events, stopCause: null };
@@ -1140,7 +1216,18 @@ loreCloseBtn.addEventListener('click', e=>{
         enemies: state.enemies.map(e => ({ x: Number(e.x.toFixed(6)), y: Number(e.y.toFixed(6)), alive: e.alive })),
         pits: state.pits.map(p => ({ x: Number(p.x.toFixed(6)), w: Number(p.w.toFixed(6)) })),
         pipes: state.pipes.map(p => ({ x: Number(p.x.toFixed(6)), h: Number(p.h.toFixed(6)) })),
-        heroCooldownRemaining: state.heroCooldownRemaining
+        // 2026-11-28: Observable trap cooldown + round countdown contract.
+        // The UI must render exclusively from these fields (no wall-clock math):
+        //  - heroCooldownRemaining: frames left until traps can be placed again
+        //  - heroCooldownTotal:     frames armed by the last successful placement
+        //  - heroCooldownJustReady: true only on the tick cooldown reaches 0
+        //  - roundTimeRemaining:    seconds left in the timed round (null = N/A)
+        //  - roundTimeTotal:        configured round length in seconds (null = N/A)
+        heroCooldownRemaining: state.heroCooldownRemaining,
+        heroCooldownTotal: state.heroCooldownTotal,
+        heroCooldownJustReady: state.heroCooldownJustReady,
+        roundTimeRemaining: state.roundTimeTotal === null ? null : Number(state.roundTimeRemaining.toFixed(6)),
+        roundTimeTotal: state.roundTimeTotal
       };
     }
 
@@ -1163,6 +1250,7 @@ loreCloseBtn.addEventListener('click', e=>{
     FIXED_DT,
     MP_MAX_TICKS,
     MP_RAMP_DURATION_SEC,
+    MP_ROUND_SECONDS,
     RL_NET_SIZES,
     RL_ACTION_HOLD_MS,
     RL_FRAME_SKIP,
@@ -1204,9 +1292,11 @@ loreCloseBtn.addEventListener('click', e=>{
     CLEAR_HELD: 6
   };
 
-  const VALID_MODES = { villain: true, hero: true };
+  // 2026-11-28: 'multiplayer' added alongside the timed 120 s round; 'timeout'
+  // is the stop cause recorded when a round survives to its full duration.
+  const VALID_MODES = { villain: true, hero: true, multiplayer: true };
   const VALID_DIFFS = { easy: true, normal: true, hard: true, insane: true };
-  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, cap: true };
+  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, timeout: true, cap: true };
 
   const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const B64_LUT = new Int16Array(128).fill(-1);
@@ -2095,8 +2185,18 @@ let spawnTimer = 0;
 let nextSpawnAt = 60;
 
 // Shared deterministic Hero cooldown state (frames)
+// 2026-11-28: Mirrored verbatim from the sim snapshot each tick. The UI never
+// decrements these itself — all timing comes from the fixed-step simulation.
 let heroCooldownRemaining = 0;
 let heroCooldownTotal = 0;
+let heroCooldownJustReady = false;
+// One-frame-ready latch for the CSS flash: set when a snapshot reports the
+// "just ready" edge, consumed after the flash class is applied, so an edge
+// delivered between animation frames is never missed.
+let pendingReadyFlash = false;
+// Round countdown (seconds), snapshot-driven; null for modes without a timer.
+let roundTimeRemaining = null;
+let roundTimeTotal = null;
 
 let barrelRoll = 0;
 let barrelCatchUp = 0;
@@ -2108,11 +2208,16 @@ const spawnBushBtn = document.getElementById('spawnBushBtn');
 const spawnHeroBtn = document.getElementById('spawnHeroBtn');
 const heroSpawnBtns = [spawnPitBtn, spawnBushBtn, spawnHeroBtn];
 
-function updateHeroCooldownUI(justReady){
+function updateHeroCooldownUI(){
+  // 2026-11-28: Pure render of snapshot-derived locals. Progress, disabled
+  // state and the ready flash all come from sim state — no Date/performance
+  // timing is used anywhere in the cooldown presentation.
   const pct = heroCooldownTotal > 0
     ? Math.max(0, Math.min(100, (1 - heroCooldownRemaining / heroCooldownTotal) * 100))
     : 100;
   const cooling = heroCooldownRemaining > 0;
+  const flashNow = !cooling && (heroCooldownJustReady || pendingReadyFlash);
+  if(heroCooldownJustReady) pendingReadyFlash = true;
   for(const btn of heroSpawnBtns){
     btn.style.setProperty('--cd-pct', pct.toFixed(1) + '%');
     btn.setAttribute('aria-disabled', cooling ? 'true' : 'false');
@@ -2121,13 +2226,32 @@ function updateHeroCooldownUI(justReady){
       btn.classList.remove('ready-flash');
     } else {
       btn.classList.remove('cooling');
-      if(justReady){
+      if(flashNow){
+        // Restart the keyframe even when a previous flash class is still present.
         btn.classList.remove('ready-flash');
         void btn.offsetWidth;
         btn.classList.add('ready-flash');
       }
     }
   }
+  if(flashNow) pendingReadyFlash = false;
+}
+
+function updateRoundCountdownUI(){
+  // 2026-11-28: Rendered only from snapshot roundTime* fields; hidden entirely
+  // for modes without a timed round. Ceil so the last full second shows "1s"
+  // and the tag freezes at 0 once the sim finishes (snapshots stop changing).
+  const tag = document.getElementById('roundTag');
+  if(!tag) return;
+  if(roundTimeTotal === null || roundTimeRemaining === null){
+    tag.style.display = 'none';
+    tag.textContent = '';
+    return;
+  }
+  const wholeSecs = Math.max(0, Math.ceil(roundTimeRemaining));
+  tag.style.display = 'block';
+  tag.textContent = 'ROUND ' + String(wholeSecs) + 's';
+  tag.classList.toggle('urgent', wholeSecs <= 10);
 }
 
 let activeRecorder = null;
@@ -2150,6 +2274,10 @@ function syncFromSim(){
   groundScroll = st.groundScroll;
   heroCooldownRemaining = st.heroCooldownRemaining;
   heroCooldownTotal = st.heroCooldownTotal;
+  // 2026-11-28: Observable cooldown edge + round countdown from the snapshot.
+  heroCooldownJustReady = st.heroCooldownJustReady === true;
+  roundTimeRemaining = (st.roundTimeRemaining === undefined || st.roundTimeRemaining === null) ? null : st.roundTimeRemaining;
+  roundTimeTotal = (st.roundTimeTotal === undefined || st.roundTimeTotal === null) ? null : st.roundTimeTotal;
   barrelRoll = st.barrelRoll;
   barrelCatchUp = st.barrelCatchUp;
   playerStuckTimer = st.playerStuckTimer;
@@ -2175,8 +2303,10 @@ function dispatchSimEvents(res){
     else if(ev === 'land') sfxLand();
     else if(ev === 'squash') sfxSquash();
     else if(ev === 'barrelWarn') sfxBarrelWarn();
-    else if(ev === 'cooldownUpdate') updateHeroCooldownUI(false);
-    else if(ev === 'cooldownReady') updateHeroCooldownUI(true);
+    // 2026-11-28: cooldownUpdate/cooldownReady are audio-less progress events;
+    // the visuals are rendered from snapshot fields via syncFromSim() +
+    // updateHeroCooldownUI(), including the one-frame "just ready" edge.
+    else if(ev === 'cooldownUpdate' || ev === 'cooldownReady') updateHeroCooldownUI();
   }
   if(!isReplaying && !activeMode.lowerIsBetter) updateSessionBest(score);
   if(res.stopCause){
@@ -2195,7 +2325,7 @@ function triggerHeroSpawn(kindOrFn){
   if(!ok) return false;
   syncFromSim();
   sfxSpawnTrap();
-  updateHeroCooldownUI(false);
+  updateHeroCooldownUI();
   return true;
 }
 
@@ -2216,8 +2346,11 @@ function resetGame(seedOpt){
   lastFrameTime = null;
   accumulatorMs = 0;
   activePointerId = null;
+  // 2026-11-28: Fresh run — drop any stale ready-flash latch before first sync.
+  pendingReadyFlash = false;
   syncFromSim();
-  updateHeroCooldownUI(false);
+  updateHeroCooldownUI();
+  updateRoundCountdownUI();
 }
 
 function stepActiveSim(){
@@ -2329,7 +2462,8 @@ function updateLastRunName(newName){
 
 // ── Top 10 Leaderboard (localStorage with safe in-memory fallback) ──────────
 const SCORE_STORAGE_KEY = 'spike_sprint_scores_v1';
-const SCORE_BUCKETS = ['villain', 'hero_easy', 'hero_normal', 'hero_hard', 'hero_insane'];
+// 2026-11-28: 'multiplayer' bucket stores timed-round runs separately.
+const SCORE_BUCKETS = ['villain', 'hero_easy', 'hero_normal', 'hero_hard', 'hero_insane', 'multiplayer'];
 let _memoryScores = null;
 
 function createEmptyScoreStore(){
@@ -2396,7 +2530,9 @@ function saveScores(store){
 }
 
 function getCurrentScoreBucket(){
-  return currentModeKey === 'hero' ? ('hero_' + currentHeroDiff) : 'villain';
+  if(currentModeKey === 'hero') return 'hero_' + currentHeroDiff;
+  if(currentModeKey === 'multiplayer') return 'multiplayer';
+  return 'villain';
 }
 
 function recordCompletedRun(finalScoreVal, finalTimeSec){
@@ -2815,6 +2951,10 @@ function drawHUD(){
   document.getElementById('speedTag').textContent = 'SPEED x' + speedMult.toFixed(2);
   document.getElementById('timeTag').textContent = 'TIME ' + formatDuration(elapsed);
   document.getElementById('highScoreTag').textContent = activeMode.bestLabel + ': ' + bestStr;
+  // 2026-11-28: Cooldown progress/flash and round seconds come straight from
+  // the latest sim snapshot — re-rendered each frame, never wall-clock derived.
+  updateHeroCooldownUI();
+  updateRoundCountdownUI();
 }
 
 function loop(now){
@@ -3207,6 +3347,10 @@ document.getElementById('playVillainBtn').addEventListener('click', ()=>{
 });
 document.getElementById('playHeroBtn').addEventListener('click', ()=>{
   startGame('hero');
+});
+// 2026-11-28: Timed 120 s multiplayer round (survive -> timeout end cause).
+document.getElementById('playMultiplayerBtn').addEventListener('click', ()=>{
+  startGame('multiplayer');
 });
 document.getElementById('restartBtn').addEventListener('click', ()=>{
   startGame(currentModeKey);

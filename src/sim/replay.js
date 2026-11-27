@@ -23,9 +23,11 @@
     CLEAR_HELD: 6
   };
 
-  const VALID_MODES = { villain: true, hero: true };
+  // 2026-11-28: 'multiplayer' added alongside the timed 120 s round; 'timeout'
+  // is the stop cause recorded when a round survives to its full duration.
+  const VALID_MODES = { villain: true, hero: true, multiplayer: true };
   const VALID_DIFFS = { easy: true, normal: true, hard: true, insane: true };
-  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, cap: true };
+  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, timeout: true, cap: true };
 
   const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const B64_LUT = new Int16Array(128).fill(-1);

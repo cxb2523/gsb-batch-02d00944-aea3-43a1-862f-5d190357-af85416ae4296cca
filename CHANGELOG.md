@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.7.0] - 2026-11-28
+### Added
+- **Observable Trap Cooldown State (Hero/Multiplayer):** The pure simulation snapshot now exposes `heroCooldownRemaining`, `heroCooldownTotal`, and a one-tick `heroCooldownJustReady` edge, so the UI renders cooldown progress and the ready flash from sim state instead of inferring timing. Rejected placements (cooldown active or illegal trap kind) never reset or deduct the cooldown.
+- **120-Second Multiplayer Round Countdown:** New multiplayer mode card with a snapshot-driven `roundTimeRemaining` / `roundTimeTotal` countdown (fixed 1/60 s steps, no wall-clock estimation). Surviving the full round ends it with stop cause `timeout` and the "Survived the full 120 seconds!" flavor; cooldown and countdown freeze at their end values. Multiplayer runs get their own leaderboard bucket/tab and replay support.
+### Changed
+- **SIM_VERSION bumped to `2.6.1-sim2`:** replays recorded under `2.6.0-sim1` are rejected by the integrity/version check by design; the replay validator now accepts the `multiplayer` mode and `timeout` stop cause.
+### Fixed
+- Restored the missing `src/bridge/contract.js` source module so `scripts/build.js` rebuilds `index.html` successfully (the bridge was previously only present inlined in the built file).
+
 ## [2.5.0] - 2026-11-25
 ### Added
 - **6-Character Arcade Player Name:** Auto-assigns a random name from 48 Spike Sprint themed defaults on first launch and persists it via `localStorage` (with safe in-memory fallback).

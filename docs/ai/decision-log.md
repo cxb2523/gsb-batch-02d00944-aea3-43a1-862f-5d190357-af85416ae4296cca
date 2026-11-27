@@ -2,6 +2,14 @@
 <!-- DYNAMIC FILE — updated by AI agents when architectural, tooling, or workflow decisions are made -->
 <!-- Newest entries first -->
 
+### 2026-11-28 — Observable cooldown edges & snapshot-driven round countdown (ADR-10)
+- **Context**: Hero trap cooldowns (keys 1/2/3) only advanced inside the fixed-step simulation, so the UI could not reliably render remaining time, and the "cooldown ready" moment could be missed between frames. Multiplayer additionally needs a 120 s round ending with the `timeout` cause ("Survived the full 120 seconds!") while freezing all timers at the end value.
+- **Decision**: Extend the pure sim snapshot contract with five fields — `heroCooldownRemaining`, `heroCooldownTotal`, `heroCooldownJustReady`, `roundTimeRemaining`, `roundTimeTotal`. The countdown is derived from the same tick count as `maxTicks` (no separate clock), the `justReady` boolean is a one-tick edge set exactly when the decrement lands on 0, and `step()` becomes a full no-op once `gameState !== 'playing'`, freezing cooldown and countdown. The UI renders only from snapshot locals; the ready flash uses a render-side latch so an edge delivered between animation frames is never lost. Rejected placements return before any cooldown mutation.
+- **Rationale**: A boolean edge in the snapshot is unambiguous across any render frame rate, unlike inferring readiness from consecutive remaining values. Deriving the countdown from `simTicks * FIXED_DT` keeps the sim pure (zero wall-clock reads, consistent with D-06/D-07) and guarantees the displayed remaining seconds and the timeout boundary can never disagree.
+- **Alternatives Rejected**: (1) UI-side `performance.now()` estimation — rejected: drifts from the fixed-step world and breaks headless determinism/parity tests. (2) An event-only ready signal — rejected: events can be batched or skipped by the render loop, whereas a snapshot field is always queryable. (3) A separate countdown accumulator field — rejected: two time sources can disagree; one tick-count source keeps timeout and display bit-identical.
+- **Consequences**: SIM_VERSION bumped to `2.6.1-sim2`, so pre-change replays fail integrity/version validation by design. Replay validation accepts `multiplayer`/`timeout`. Non-timed modes expose `null` countdown fields rather than a fabricated zero.
+- **Reversible**: Yes (revert the sim/template commits; snapshot fields are additive apart from the version bump).
+
 ## Entry Template
 ### 2026-11-24 — v2.0 Two-Mode Registry, Hero Cooldown, Embedded DQN RL Bot & Responsive Zoom
 - **Mode Registry (ADR-01):** Adopted shared core engine + `BASE_MODE`/`MODES` override registry to prevent code duplication and isolate Hero mode changes from legacy Villain mode.

@@ -105,6 +105,11 @@ function runBuiltHtmlScenario(modeKey, heroDiff, seed) {
     pits: pits.map(p => ({ x: Number(p.x.toFixed(6)), w: Number(p.w.toFixed(6)) })),
     pipes: pipes.map(p => ({ x: Number(p.x.toFixed(6)), h: Number(p.h.toFixed(6)) })),
     heroCooldownRemaining,
+    // 2026-11-28: Observable cooldown edge + round countdown parity fields.
+    heroCooldownTotal,
+    heroCooldownJustReady,
+    roundTimeRemaining: roundTimeTotal === null ? null : Number(roundTimeRemaining.toFixed(6)),
+    roundTimeTotal,
   }),
   fn: { startGame, setHeroDifficulty, stepActiveSim, startJump, endJump, triggerHeroSpawn },
 };`;

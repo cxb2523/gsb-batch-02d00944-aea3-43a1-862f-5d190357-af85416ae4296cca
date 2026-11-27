@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function(){
   'use strict';
 
-  const SIM_VERSION = '2.6.0-sim1';
+  const SIM_VERSION = '2.6.1-sim2';
   const WORLD_W = 490;
   const WORLD_H = 720;
   const GROUND_Y_RATIO = 0.78;
@@ -15,6 +15,9 @@
   const FIXED_DT = 1 / 60;
   const MP_MAX_TICKS = 7200;
   const MP_RAMP_DURATION_SEC = 120;
+  // 2026-11-28: Multiplayer round length is fixed at 120 s; the countdown is
+  // observable via getSnapshot() and must never be estimated from wall clock.
+  const MP_ROUND_SECONDS = 120;
 
   const RL_NET_SIZES = [21, 64, 64, 5];
   const RL_ACTION_HOLD_MS = [0, 17, 100, 200, 320];
@@ -113,6 +116,8 @@
     allowHumanJump: true,
     useRlRunner: false,
     rampDurationSec: 600,
+    // 2026-11-28: Modes without a timed round (villain/hero) carry null here.
+    roundDurationSec: null,
     maxTicks: null
   };
 
@@ -138,6 +143,8 @@
       defaultHeroDiff: 'hard',
       rampDurationSec: MP_RAMP_DURATION_SEC,
       maxTicks: MP_MAX_TICKS,
+      // 2026-11-28: Fixed 120 s round budget; null in other modes = no timeout countdown.
+      roundDurationSec: MP_ROUND_SECONDS,
       endTitle: 'ROUND OVER',
       causeLabels: {
         pit: 'Tumbled into a pit!',
@@ -183,6 +190,16 @@
     const rampFullSec = activeMode.rampDurationSec || 600;
     const rampHalfSec = rampFullSec / 2;
     const maxTicks = (Number.isInteger(cfg.maxTicks) && cfg.maxTicks > 0) ? cfg.maxTicks : activeMode.maxTicks;
+    // 2026-11-28: Round countdown budget in seconds; null means the mode has no
+    // timed round. An explicit maxTicks override (tests / future rule variants)
+    // drives the same boundary so the observable countdown always reaches 0 on
+    // the exact tick the run ends — never a fabricated or wall-clock value.
+    let roundTimeTotal = (Number.isFinite(activeMode.roundDurationSec) && activeMode.roundDurationSec > 0)
+      ? activeMode.roundDurationSec
+      : null;
+    if(Number.isInteger(cfg.maxTicks) && cfg.maxTicks > 0){
+      roundTimeTotal = cfg.maxTicks * FIXED_DT;
+    }
 
     const state = {
       modeKey,
@@ -201,6 +218,14 @@
       nextSpawnAt: 60,
       heroCooldownRemaining: 0,
       heroCooldownTotal: 0,
+      // 2026-11-28: One-frame observable edge: true only on the tick whose
+      // cooldown decrement lands exactly on 0 ("just ready"); false while the
+      // cooldown is still counting down and on every subsequent ready tick.
+      heroCooldownJustReady: false,
+      // 2026-11-28: Round countdown observable state (seconds). Both freeze at
+      // their end-of-run values once gameState leaves 'playing'.
+      roundTimeTotal,
+      roundTimeRemaining: roundTimeTotal,
       barrelRoll: 0,
       barrelCatchUp: 0,
       playerStuckTimer: 0,
@@ -312,8 +337,12 @@
       else if(kind === 'bush') spawnBush();
       else if(kind === 'enemy') spawnEnemy();
       else return false;
+      // 2026-11-28: Rejected calls (cooldown active or unknown kind) return above
+      // without touching any cooldown field — no reset, no deduction. A successful
+      // placement arms a fresh cooldown and clears the one-frame ready edge.
       state.heroCooldownTotal = Math.round(getBaseSpawnInterval(state.speedMult) * activeMode.cooldownScale);
       state.heroCooldownRemaining = state.heroCooldownTotal;
+      state.heroCooldownJustReady = false;
       if(events) events.push('spawnTrap');
       return true;
     }
@@ -328,10 +357,21 @@
 
     function step(){
       const events = [];
+      // 2026-11-28: No world advancement once the run is over — cooldown and
+      // round countdown stay frozen at the values captured at finish time.
       if(state.gameState !== 'playing') return { events, stopCause: state.stopCause };
       const dt = FIXED_DT;
       state.simTicks += 1;
       state.elapsed = state.simTicks * FIXED_DT;
+      // The "just ready" edge is per-tick: recomputed every playing tick below.
+      state.heroCooldownJustReady = false;
+
+      // 2026-11-28: Round countdown accumulates in fixed steps (never wall clock).
+      // It reaches 0 on the same tick the sim hits maxTicks, then finishes with
+      // 'timeout'; the finished snapshot keeps the frozen 0 for the UI to render.
+      if(state.roundTimeTotal !== null){
+        state.roundTimeRemaining = Math.max(0, state.roundTimeTotal - state.elapsed);
+      }
 
       const t = state.elapsed;
       if(t <= rampHalfSec) state.speedMult = 1 + (t / rampHalfSec) * 1;
@@ -350,8 +390,18 @@
           spawnObstacle();
         }
       } else if(state.heroCooldownRemaining > 0){
+        // 2026-11-28: Cooldown only ticks while playing (the early return above
+        // guarantees it) and only in trap-placement modes. Mark the exact tick
+        // it lands on 0 so the UI can distinguish "just ready" from "still
+        // cooling" without inferring it from consecutive snapshots.
+        const before = state.heroCooldownRemaining;
         state.heroCooldownRemaining = Math.max(0, state.heroCooldownRemaining - dt * 60);
-        events.push(state.heroCooldownRemaining === 0 ? 'cooldownReady' : 'cooldownUpdate');
+        if(before > 0 && state.heroCooldownRemaining === 0){
+          state.heroCooldownJustReady = true;
+          events.push('cooldownReady');
+        } else {
+          events.push('cooldownUpdate');
+        }
       }
 
       if(activeMode.useRlRunner){
@@ -471,7 +521,13 @@
       if(p.stuck && barrelSpikeRightEdge >= p.x){
         return finish('barrel', events);
       }
-      if(maxTicks !== null && state.simTicks >= maxTicks){
+      // 2026-11-28: Timed round ends exactly when the fixed-step countdown is
+      // exhausted. maxTicks and roundTimeRemaining are derived from the same
+      // tick count, so either condition signals the same timeout boundary.
+      const roundExpired = state.roundTimeTotal !== null && state.roundTimeRemaining <= 0;
+      if(roundExpired || (maxTicks !== null && state.simTicks >= maxTicks)){
+        // Freeze the countdown on the boundary (guards against float residue).
+        if(state.roundTimeTotal !== null) state.roundTimeRemaining = 0;
         return finish('timeout', events);
       }
       return { events, stopCause: null };
@@ -497,7 +553,18 @@
         enemies: state.enemies.map(e => ({ x: Number(e.x.toFixed(6)), y: Number(e.y.toFixed(6)), alive: e.alive })),
         pits: state.pits.map(p => ({ x: Number(p.x.toFixed(6)), w: Number(p.w.toFixed(6)) })),
         pipes: state.pipes.map(p => ({ x: Number(p.x.toFixed(6)), h: Number(p.h.toFixed(6)) })),
-        heroCooldownRemaining: state.heroCooldownRemaining
+        // 2026-11-28: Observable trap cooldown + round countdown contract.
+        // The UI must render exclusively from these fields (no wall-clock math):
+        //  - heroCooldownRemaining: frames left until traps can be placed again
+        //  - heroCooldownTotal:     frames armed by the last successful placement
+        //  - heroCooldownJustReady: true only on the tick cooldown reaches 0
+        //  - roundTimeRemaining:    seconds left in the timed round (null = N/A)
+        //  - roundTimeTotal:        configured round length in seconds (null = N/A)
+        heroCooldownRemaining: state.heroCooldownRemaining,
+        heroCooldownTotal: state.heroCooldownTotal,
+        heroCooldownJustReady: state.heroCooldownJustReady,
+        roundTimeRemaining: state.roundTimeTotal === null ? null : Number(state.roundTimeRemaining.toFixed(6)),
+        roundTimeTotal: state.roundTimeTotal
       };
     }
 
@@ -520,6 +587,7 @@
     FIXED_DT,
     MP_MAX_TICKS,
     MP_RAMP_DURATION_SEC,
+    MP_ROUND_SECONDS,
     RL_NET_SIZES,
     RL_ACTION_HOLD_MS,
     RL_FRAME_SKIP,
