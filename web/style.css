@@ -132,6 +132,11 @@ a:focus-visible {
 .square.light { background: var(--light-sq); }
 .square.dark  { background: var(--dark-sq); }
 
+/* While reviewing, the board is a past position: clicks still return to live,
+ * but it must not look like a place to drop a piece. */
+.board.reviewing .square { cursor: default; }
+.board.reviewing .square:not(.selected) { opacity: 0.92; }
+
 /* Last move gets an accent wash; a checked king gets the same treatment in
  * the danger color. Both sit under the piece. */
 .square.last-move::after,
@@ -384,6 +389,11 @@ button.sound-toggle:hover { color: var(--text); }
   font-size: 11px;
   color: var(--muted);
 }
+.history-hint.reviewing { color: var(--accent); font-weight: 600; }
+
+/* Reviewed position is a read-only browse: keep the current-move chip but
+ * outline the list so it reads as "you are looking at the past". */
+.history.reviewing { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
 .history {
   margin: 0;

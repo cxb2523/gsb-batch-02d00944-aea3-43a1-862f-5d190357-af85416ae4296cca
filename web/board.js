@@ -54,6 +54,9 @@ let engine = null;         // client-side chess.js mirror of state.fen (hints on
 let ChessCtor = null;
 let replay = null;         // {fens, moves} from replaying state.history (review + highlights)
 let viewPly = null;        // null = live; otherwise the ply (0..history.length) being reviewed
+// Review is a lifecycle, not a stateless toggle: viewPly survives server
+// pushes (see applyState/reconcileReview) until the user returns to live or
+// the reviewed position stops existing. While set, the board is read-only.
 let drag = null;           // active pointer drag: {from, piece, pieces, startX, startY, moved, ghost, size}
 let suppressClick = false; // eat the click that trails a completed drag
 
@@ -85,6 +88,12 @@ function syncEngine() {
 
 // ------------------------------------------------------------ history review
 
+// Reviewing is a small state machine with its own lifetime. `viewPly` stays
+// put across every server push (SSE or poll) so incoming state only refreshes
+// the underlying game data; the view leaves review only when the user asks
+// (End, a board click, a new game, takeback) or when the reviewed position
+// stops existing (history shrank, game over) — see reconcileReview().
+
 function livePly() {
   return ((state && state.history) || []).length;
 }
@@ -103,17 +112,55 @@ function displayedFen() {
 
 function gotoPly(ply) {
   if (!replay) return;
+  if (drag) cancelDrag(); // the board may change under the pointer — abandon it
+  cancelPromotion();      // an open promotion dialog belongs to the live board
   const max = livePly();
   const clamped = Math.max(0, Math.min(ply, max));
   viewPly = clamped === max ? null : clamped;
-  selected = null;
+  // A selection may outlive the jump into review (pushed state must not clear
+  // it), but returning to live starts a fresh, playable view.
+  if (!reviewing()) selected = null;
   render();
+}
+
+/** Leave review for the live position — used by takeback/new-game handlers. */
+function exitReview() {
+  if (drag) cancelDrag();
+  cancelPromotion();
+  viewPly = null;
+  selected = null;
+}
+
+/**
+ * Re-clamp the review cursor to the new snapshot. Returns true while the view
+ * is still a review. A push does NOT move the cursor; only a history that no
+ * longer contains the reviewed ply (undo, new game), a game that just ended,
+ * or a lost local replay engine snaps back to live.
+ */
+function reconcileReview(becameOver = false) {
+  if (viewPly === null) return false;
+  // Local chess.js failed to replay the (new) history: there is no past
+  // position to show, so drop out instead of freezing a read-only board.
+  if (!replay || becameOver) {
+    viewPly = null;
+    return false;
+  }
+  const max = livePly();
+  // The reviewed ply may no longer exist (history shrank). Converge to the
+  // newest legal position, which also exits review when that is the live one.
+  viewPly = Math.min(viewPly, max);
+  if (viewPly >= max) {
+    viewPly = null;
+    return false;
+  }
+  return true;
 }
 
 const boardEl = document.getElementById('board');
 const statusEl = document.getElementById('status-bar');
 const errorEl = document.getElementById('error-bar');
 const historyEl = document.getElementById('history');
+const historyHintEl = document.getElementById('history-hint');
 const takebackBtn = document.getElementById('takeback');
 const resignBtn = document.getElementById('resign');
 const offerDrawBtn = document.getElementById('offer-draw');
@@ -173,11 +220,16 @@ function applyState(next) {
   trackAwaiting(state, next);
   trackClock(state, next);
   syncTimeControl(state, next);
+  const ended = !!state && !gameOver(state) && gameOver(next);
   state = next;
-  selected = null;
-  viewPly = null; // a live update always snaps the view back to the present
   if (drag) cancelDrag(); // board changed under the pointer — abandon the drag
   syncEngine();
+  // A push refreshes the game data only. If the user is reviewing, keep the
+  // cursor and selection exactly where they are — unless the reviewed position
+  // no longer exists (history shrank, local replay failed) or the game just
+  // ended, in which case reconcileReview() converges back to the live view.
+  const stillReviewing = reconcileReview(ended);
+  if (!stillReviewing) selected = null;
   render();
   if (sound) playSound(sound);
 }
@@ -380,6 +432,11 @@ function render() {
   const hints = selected && !reviewing() ? legalTargets(selected) : {};
   const checkedSq = checkedKingSquare(fen, pieces);
 
+  // Flag the read-only review state on the board itself so the pointer and
+  // any styles can show it is a past position, not the live game.
+  const inReview = reviewing();
+  boardEl.classList.toggle('reviewing', inReview);
+  boardEl.setAttribute('aria-readonly', inReview ? 'true' : 'false');
   boardEl.innerHTML = '';
   orientedSquares().forEach((sq, i) => {
     const cell = document.createElement('div');
@@ -662,6 +719,7 @@ function renderHistory() {
   historyEl.innerHTML = '';
   const moves = state.history || [];
   const current = shownPly();
+  const inReview = reviewing();
   let currentEl = null;
   for (let i = 0; i < moves.length; i += 2) {
     const li = document.createElement('li');
@@ -681,7 +739,16 @@ function renderHistory() {
     }
     historyEl.appendChild(li);
   }
-  if (reviewing() && currentEl && currentEl.scrollIntoView) {
+  // Mark the list as a review so it reads as a position browser, not the
+  // live game; the hint doubles as the "move X of Y" readout off the status bar.
+  historyEl.className = inReview ? 'history reviewing' : 'history';
+  if (historyHintEl) {
+    historyHintEl.textContent = inReview
+      ? `Reviewing move ${current} of ${livePly()} — click the board or press End to return.`
+      : 'Click a move or use ← → to review; End returns to the game.';
+    historyHintEl.className = inReview ? 'history-hint reviewing' : 'history-hint';
+  }
+  if (inReview && currentEl && currentEl.scrollIntoView) {
     currentEl.scrollIntoView({ block: 'nearest' });
   } else {
     historyEl.scrollTop = historyEl.scrollHeight;
@@ -721,6 +788,9 @@ function onSquareClick(sq, pieces) {
 }
 
 function tryMove(from, to, pieces) {
+  // Review is read-only: never post a move built from a past position, even
+  // if a stale event (promotion resolution, queued click) lands mid-review.
+  if (reviewing()) return;
   const mine = playerColor()[0];
   const isPromotion =
     pieces[from] === mine + 'p' &&
@@ -822,6 +892,9 @@ boardEl.addEventListener('click', (e) => {
 }, true);
 
 async function sendMove(uci) {
+  // Review is read-only; a move resolved from a stale promotion dialog must
+  // not reach the server once the user has stepped back in time.
+  if (reviewing()) return;
   selected = null;
   clearError();
   try {
@@ -843,25 +916,38 @@ async function sendMove(uci) {
   }
 }
 
+let promoPending = null; // resolve fn while the promotion overlay is waiting
+
+/** Dismiss an open promotion dialog without choosing (resolves to null). */
+function cancelPromotion() {
+  if (!promoPending) return;
+  const resolve = promoPending;
+  promoPending = null;
+  const overlay = document.getElementById('promo-overlay');
+  overlay.hidden = true;
+  resolve(null);
+}
+
 function askPromotion(colorChar) {
   const overlay = document.getElementById('promo-overlay');
   const choices = document.getElementById('promo-choices');
   choices.innerHTML = '';
   overlay.hidden = false;
   return new Promise((resolve) => {
+    const settle = (pc) => { promoPending = null; overlay.hidden = true; resolve(pc); };
+    promoPending = settle;
     for (const pc of ['q', 'r', 'b', 'n']) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('aria-label', PIECE_NAMES[pc]);
       btn.appendChild(pieceImg(colorChar + pc, 'promo-piece'));
-      btn.addEventListener('click', () => { overlay.hidden = true; resolve(pc); });
+      btn.addEventListener('click', () => settle(pc));
       choices.appendChild(btn);
     }
     overlay.addEventListener('click', function dismiss(e) {
       if (e.target === overlay) {
-        overlay.hidden = true;
         overlay.removeEventListener('click', dismiss);
-        resolve(null);
+        settle(null);
       }
     });
   });
@@ -925,6 +1011,7 @@ function syncTimeControl(prev, next) {
 // server owns the rest: it sets whose turn it is and wakes the agent when the
 // game needs it, so the panel never has to tell Claude anything.
 async function postNewGame(claudeColor, failMsg) {
+  exitReview(); // a new game always lands the view on live
   clearError();
   try {
     const res = await fetch(API.newGame, {
@@ -970,8 +1057,10 @@ async function postAction(url, body, failMsg) {
   }
 }
 
-takebackBtn.addEventListener('click', () =>
-  postAction(API.undo, null, 'Could not take back the move.'));
+takebackBtn.addEventListener('click', () => {
+  exitReview(); // taking back is an explicit return to the live game
+  postAction(API.undo, null, 'Could not take back the move.');
+});
 resignBtn.addEventListener('click', () => {
   if (!confirm('Resign this game?')) return;
   postAction(API.resign, { by: 'human' }, 'Could not resign.');

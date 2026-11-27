@@ -35,6 +35,11 @@ class El {
       add: (...c) => c.forEach((x) => s.add(x)),
       remove: (...c) => c.forEach((x) => s.delete(x)),
       contains: (c) => s.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !s.has(c) : !!force;
+        if (on) s.add(c); else s.delete(c);
+        return on;
+      },
     };
   }
   setAttribute(k, v) { this.attrs = this.attrs || {}; this.attrs[k] = String(v); }
@@ -166,6 +171,10 @@ async function boot(initialState, { confirmAnswer = true } = {}) {
     setState(next) { state = next; },
     // Deliver a state snapshot the way the server does, over the SSE stream.
     push(snap) { state = snap; for (const es of esInstances) es.onmessage && es.onmessage({ data: JSON.stringify(snap) }); },
+    // Re-run the stream-open refresh: exactly the fetchState() path the 2s
+    // poll fallback uses, so tests can exercise a polling refresh through the
+    // same applyState() code.
+    refresh() { for (const es of esInstances) es.onopen && es.onopen(); },
     fireChange(id) { for (const l of byId[id].listeners.change || []) l.fn({}); },
     settle: () => new Promise((r) => setTimeout(r, 30)),
   };
@@ -645,6 +654,243 @@ test('board click returns from review to live', async () => {
   t.click(t.cell('a1'));
   await t.settle();
   assert.match(t.byId['status-bar'].textContent, /Your move/);
+});
+
+// --- review lifecycle: review is a state with a lifetime, not a momentary
+// view that any push may tear down. The fixtures below give the live game a
+// few plies so a push can extend the history while the user sits in review.
+
+// 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 — six plies, white to move.
+const AFTER_BC5 = {
+  fen: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+  turn: 'w', claudeColor: 'b', awaitingClaude: false, status: 'playing',
+  gameOver: false, resignedBy: null, drawOfferBy: null, drawAgreed: false,
+  lastMove: { from: 'f8', to: 'c5', san: 'Bc5' },
+  history: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'],
+};
+// The same game plus 3...d4? (an illegal-looking but legal pawn push) — used
+// as an SSE frame that extends the live history while reviewing.
+const AFTER_BC5_D4 = {
+  ...AFTER_BC5,
+  fen: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2BPP3/5N2/PPP2PPP/RNBQK2R b KQkq - 0 4',
+  turn: 'b', awaitingClaude: true,
+  lastMove: { from: 'd2', to: 'd4', san: 'd4' },
+  history: [...AFTER_BC5.history, 'd4'],
+};
+
+test('SSE push during review keeps the reviewed ply and selection', async () => {
+  const t = await boot(AFTER_BC5);
+  // Select a piece in the live game, then step into review: the selection
+  // rides along so the reviewed board keeps showing it.
+  t.click(t.cell('d2'));
+  await t.settle();
+  assert.ok(t.cell('d2').classSet.has('selected'));
+  t.keydown('ArrowLeft');
+  t.keydown('ArrowLeft'); // review ply 4 (after Nc6)
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 4 of 6/);
+  assert.ok(t.cell('d2').classSet.has('selected'), 'selection survives entering review');
+
+  t.push(AFTER_BC5_D4); // a live frame arrives mid-review
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 4 of 7/,
+    'a push must not move the review cursor (only the live total grows)');
+  // The board still shows ply 4: black bishop is home on f8, not c5 yet.
+  assert.ok(t.cell('f8').querySelector('.piece'), 'reviewed board is the older position');
+  assert.ok(!t.cell('c5').querySelector('.piece'), 'the pushed newer move is not shown');
+  assert.ok(t.cell('d2').classSet.has('selected'), 'push must not clear the selection');
+
+  t.push({ ...AFTER_BC5_D4, awaitingClaude: false });
+  await t.settle();
+  assert.ok(t.cell('d2').classSet.has('selected'), 'second push still keeps the selection');
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 4 of 7/);
+  assert.equal(t.posts.length, 0, 'no move posted while reviewing');
+});
+
+test('polling refresh during review also keeps the cursor', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('ArrowLeft'); // ply 5
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 5 of 6/);
+  t.setState(AFTER_BC5_D4);
+  t.refresh(); // the stream-open/poll path, which calls fetchState()
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 5 of 7/,
+    'a polling refresh updates the underlying data but not the reviewed ply');
+});
+
+test('End leaves review; only a live target does', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('Home');
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 0 of 6/);
+  t.keydown('ArrowRight');
+  t.keydown('ArrowRight');
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 2 of 6/);
+  t.keydown('End');
+  await t.settle();
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/,
+    'End returns to the live position');
+  // ArrowRight past the end is a no-op, not a stuck "review" state.
+  t.keydown('ArrowRight');
+  await t.settle();
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/);
+});
+
+test('review renders a read-only board: no click, drag, or promotion move posts', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('ArrowLeft');
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 5 of 6/);
+  assert.equal(t.byId.board.getAttribute('aria-readonly'), 'true',
+    'board advertises read-only while reviewing');
+  assert.ok(t.byId.board.classSet.has('reviewing'));
+
+  // Click-click on two squares that would be a legal live move (e2/e4): the
+  // first click leaves review, so nothing is posted from the past position.
+  t.click(t.cell('e2'));
+  await t.settle();
+  assert.equal(t.posts.length, 0, 'click leaves review without posting');
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/);
+
+  // Re-enter review, then try a drag: the board is read-only, so no ghost and
+  // no POST.
+  t.keydown('ArrowLeft');
+  await t.settle();
+  t.pointerDown(t.cell('g1'), 100, 100);
+  t.setHover(t.cell('f3'));
+  t.pointerMove(140, 60);
+  assert.ok(!t.body.children.some((c) => c.classSet.has('drag-ghost')),
+    'no drag ghost while reviewing');
+  t.pointerUp(140, 60);
+  await t.settle();
+  assert.equal(t.posts.length, 0, 'drag during review never posts');
+});
+
+test('promotion dialog opened before review is dismissed, not sent', async () => {
+  // Position where White's pawn on b7 can promote: 1.a4 h5 2.a5 h4 3.a6 h3
+  // 4.axb7 hxg2 — white to move with promotions available.
+  const PROMO = {
+    fen: 'rnbqkbnr/pPppppp1/8/8/8/8/1PPPPPpP/RNBQKBNR w KQkq - 0 5',
+    turn: 'w', claudeColor: 'b', awaitingClaude: false, status: 'playing',
+    gameOver: false, resignedBy: null, drawOfferBy: null, drawAgreed: false,
+    lastMove: { from: 'h2', to: 'g2', san: 'hxg2' },
+    history: ['a4', 'h5', 'a5', 'h4', 'a6', 'h3', 'axb7', 'hxg2'],
+  };
+  const t = await boot(PROMO);
+  t.click(t.cell('b7'));
+  await t.settle();
+  t.click(t.cell('c8')); // opens the promotion overlay and awaits a choice
+  await t.settle();
+  assert.equal(t.byId['promo-overlay'].hidden, false, 'promotion dialog is open');
+  // Step back into review while the dialog waits; then resolve it via End.
+  t.keydown('ArrowLeft');
+  await t.settle();
+  assert.equal(t.byId['promo-overlay'].hidden, true, 'review dismisses the dialog');
+  await t.settle();
+  assert.equal(t.posts.length, 0, 'no move posted for the abandoned promotion');
+});
+
+test('a push that shortens history below the cursor ends review on live', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('ArrowLeft'); // ply 5 of 6
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 5 of 6/);
+  // Undo trims the history to 3 plies; the reviewed ply 5 no longer exists.
+  const shorter = {
+    ...AFTER_BC5,
+    fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2',
+    turn: 'b', awaitingClaude: true,
+    history: ['e4', 'e5', 'Nf3'],
+    lastMove: { from: 'g1', to: 'f3', san: 'Nf3' },
+  };
+  t.push(shorter);
+  await t.settle();
+  // Converges to the last legal ply, which is now the live position.
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/,
+    'a cursor past the shortened history converges to live, never a phantom ply');
+  assert.ok(t.cell('f3').querySelector('.piece'), 'board shows the shortened live position');
+  assert.ok(t.cell('c6').querySelector('.piece') === null, 'Nc6 has not been played at this ply');
+  assert.equal(t.byId.board.getAttribute('aria-readonly'), 'false', 'board is live again');
+});
+
+test('a history shrink above the cursor keeps reviewing the same ply', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('ArrowLeft');
+  t.keydown('ArrowLeft');
+  t.keydown('ArrowLeft');
+  t.keydown('ArrowLeft'); // ply 2 of 6
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 2 of 6/);
+  // Undo removes the last two plies: still more than the cursor, which must
+  // stay exactly where it was, only the total shrinks.
+  t.push({
+    ...AFTER_BC5,
+    fen: 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3',
+    turn: 'w',
+    history: ['e4', 'e5', 'Nf3', 'Nc6'],
+    lastMove: { from: 'b8', to: 'c6', san: 'Nc6' },
+  });
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 2 of 4/,
+    'a still-valid cursor is not moved by a shorter push');
+  // Ply 2 is after 1.e4 e5: the e5 pawn is out, the e7 pawn is home.
+  assert.ok(t.cell('e5').querySelector('.piece'), 'reviewed board still shows ply 2');
+  assert.ok(!t.cell('e7').querySelector('.piece'), 'the reviewed position is behind the live one');
+});
+
+test('history shrinking to empty ends review on the live start position', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('Home');
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 0 of 6/);
+  // A new game arrives: empty history, start position.
+  t.push({ ...AFTER_BC5, history: [], lastMove: null, turn: 'w',
+    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', awaitingClaude: false });
+  await t.settle();
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/,
+    'empty live history cannot leave the view in review');
+  assert.ok(t.cell('e2').querySelector('.piece'), 'start position shown');
+});
+
+test('a failed local replay does not trap the view in read-only review', async () => {
+  const t = await boot(AFTER_BC5);
+  t.keydown('ArrowLeft');
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 5 of 6/);
+  // A push whose SAN history cannot be replayed by local chess.js (the server
+  // disagrees with the vendored build): replay is dropped to null.
+  const corrupt = { ...AFTER_BC5, history: [...AFTER_BC5.history, 'NotAMove'] };
+  t.push(corrupt);
+  await t.settle();
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/,
+    'a lost replay engine must fall back to the live view, not freeze');
+  assert.equal(t.byId.board.getAttribute('aria-readonly'), 'false');
+  // And the board is playable again (d2 still holds a pawn in this position).
+  t.click(t.cell('d2'));
+  await t.settle();
+  assert.ok(t.cell('d2').classSet.has('selected'), 'board selectable after fallback');
+});
+
+test('clicking a move in the list enters review and the panel marks it', async () => {
+  const t = await boot(AFTER_BC5);
+  // Move list: row 0 = "1. e4 e5", so its first .move is ply 1.
+  const row = t.byId.history.children[0];
+  const firstMove = row.querySelector('.move');
+  assert.ok(firstMove && firstMove.textContent === 'e4');
+  for (const l of firstMove.listeners.click || []) l.fn({});
+  await t.settle();
+  assert.match(t.byId['status-bar'].textContent, /Reviewing move 1 of 6/);
+  assert.ok(t.byId.history.classSet.has('reviewing'), 'list is flagged as a review');
+  assert.match(t.byId['history-hint'].textContent, /Reviewing move 1 of 6/,
+    'the move-list hint also reports the position');
+  // Clicking the board returns to live and clears the review marking.
+  t.click(t.cell('a1'));
+  await t.settle();
+  assert.doesNotMatch(t.byId['status-bar'].textContent, /Reviewing/);
+  assert.ok(!t.byId.history.classSet.has('reviewing'));
+  assert.match(t.byId['history-hint'].textContent, /Click a move/);
 });
 
 // ---------------------------------------------------------- SSE reconnection

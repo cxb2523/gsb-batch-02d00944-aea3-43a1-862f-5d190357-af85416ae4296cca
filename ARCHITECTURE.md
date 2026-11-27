@@ -240,8 +240,25 @@ play — you have time, think properly; you are low, move fast. That text
 reaches the agent through both transports: inside the injected prompt under
 tmux, and as the `advice` field of `/api/wait` when pulling. The browser is told
 real times only at turn boundaries and at the flag, and ticks locally in
-between — a per-second push would rebuild the board, drop the user out of
-reviewing earlier moves and cancel a drag in progress.
+between — a per-second push would rebuild the board, disrupt the read-only
+history review and cancel a drag in progress.
+
+## History review (browser)
+
+Stepping back through earlier moves (clicking a move, ← →, Home) turns the
+board into a read-only view of a past position. It is a state with a lifetime
+rather than an overlay on the live view: SSE pushes and poll refreshes keep
+replacing the underlying game data but leave `viewPly` (the reviewed ply) and
+the selected square untouched, so a server frame mid-review cannot yank the
+user back to the present. The view leaves review only when the user asks (End,
+a click on the board, a new game, or Take back) or when the reviewed position
+stops existing — a history that shrank below the cursor converges to the
+newest legal ply, and a lost local replay (vendored chess.js can't parse the
+history) falls back to live rather than freezing. While reviewing, the move
+path is short-circuited before any `/api/move` call: clicks and drags are
+inert (a board click just returns to live), and an open promotion dialog is
+dismissed. The status bar and a highlighted move list both report the current
+"move X of Y".
 
 ## Future (not V1)
 
