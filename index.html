@@ -889,6 +889,107 @@ button,input,textarea{touch-action:manipulation;}
     }
     return assetCachePromise;
   }
+  /* Cache writes are fire-and-forget so a slow disk never blocks the boot.
+     Track them so the readiness marker (below) is only published after every
+     chunk really landed in `gdwasm-assets`; otherwise the shell worker could
+     open the page while a chunk write is still in flight. */
+  var ASSET_READY_KEY = '__gd_assets_ready__';
+  /* Absolute same-origin key: <base href> points at the CDN, so a bare string
+     would be stored under the CDN origin instead of this site. */
+  function assetReadyKey() {
+    try { return new URL(ASSET_READY_KEY, location.origin + '/').href; }
+    catch (e) { return location.origin + '/' + ASSET_READY_KEY; }
+  }
+  var pendingAssetWrites = [];
+  function trackAssetWrite(promise) {
+    if (promise && typeof promise.then === 'function') {
+      pendingAssetWrites.push(promise.catch(function () {}));
+    }
+    return promise;
+  }
+  var assetsReadyPublished = false;
+  var assetsReadyCheck = null;
+  function markAssetsReady(m) {
+    if (assetsReadyPublished) return;
+    if (!assetsReadyCheck) {
+      assetsReadyCheck = publishAssetsReady(m).catch(function () {}).then(function () {
+        assetsReadyCheck = null;
+      });
+    }
+  }
+  /* A new build starts downloading its own chunks, so a marker left by the
+     previous build no longer describes this page. Drop it at once: if the
+     player goes offline before the new assets finish, the shell worker must
+     show the notice instead of serving a page whose chunks are incomplete.
+     A fresh marker is written by publishAssetsReady once all files land. */
+  async function invalidateStaleAssetMarker(m) {
+    var cache = await assetCache();
+    if (!cache) return;
+    try {
+      var hit = await cache.match(assetReadyKey());
+      if (!hit) return;
+      var meta = null;
+      try { meta = await hit.json(); } catch (e) { meta = null; }
+      var current = String((m && m.build) || '');
+      if (meta && meta.build && current && meta.build !== current) {
+        await cache.delete(assetReadyKey());
+      }
+    } catch (e) { /* ignore */ }
+  }
+  function notifyServiceWorker() {
+    try {
+      if (!('serviceWorker' in navigator) || !navigator.serviceWorker.ready) return;
+      navigator.serviceWorker.ready.then(function (registration) {
+        var target = registration.active || navigator.serviceWorker.controller;
+        if (target) target.postMessage({ type: 'gd-assets-ready' });
+      }).catch(function () {});
+    } catch (e) { /* no service worker */ }
+  }
+  /* Publish the exact list of files that must exist for an offline boot, but
+     only once every one of them is verifiably present. The shell worker reads
+     this marker to decide whether it can serve the page offline or must show
+     the "not fully downloaded" notice instead. */
+  async function publishAssetsReady(m) {
+    if (assetsReadyPublished) return;
+    var cache = await assetCache();
+    if (!cache) return;
+    for (var attempt = 0; attempt < 3 && pendingAssetWrites.length; attempt++) {
+      var batch = pendingAssetWrites;
+      pendingAssetWrites = [];
+      try { await Promise.all(batch); } catch (e) { /* handled below */ }
+    }
+    var required = [];
+    function add(url) {
+      if (!url) return;
+      try {
+        var abs = new URL(url, document.baseURI).href;
+        if (required.indexOf(abs) < 0) required.push(abs);
+      } catch (e) { /* ignore */ }
+    }
+    if (m.wasm) add(m.wasm.url);
+    if (m.loader) add(m.loader.url);
+    if (m.data && m.data.chunks) for (var i = 0; i < m.data.chunks.length; i++) add(m.data.chunks[i].url);
+    if (!required.length) return;
+    for (var j = 0; j < required.length; j++) {
+      var hit = null;
+      try { hit = await cache.match(required[j]); } catch (e) { hit = null; }
+      if (!hit) return; /* incomplete: leave the marker absent */
+    }
+    var payload = JSON.stringify({
+      complete: true,
+      version: version(),
+      build: String((m && m.build) || ''),
+      required: required,
+      at: Date.now()
+    });
+    try {
+      await cache.put(assetReadyKey(), new Response(payload, {
+        headers: { 'Content-Type': 'application/json' }
+      }));
+      assetsReadyPublished = true;
+      notifyServiceWorker();
+    } catch (e) { /* marker write failed; a later load retries */ }
+  }
   var stallMs = 30000;
   var verifiedSha256 = Object.create(null);
   function readChunk(reader, timeoutMs) {
@@ -964,8 +1065,7 @@ button,input,textarea{touch-action:manipulation;}
       if (!r.ok) throw new Error(entry.url + ': HTTP ' + r.status);
       if (!r.body) throw new Error('This browser cannot stream game assets.');
       if (cache) {
-        var put = cache.put(entry.url, r.clone());
-        if (put && put.catch) put.catch(function () {});
+        trackAssetWrite(cache.put(entry.url, r.clone()));
       }
     }
     var body = r.headers.get('Content-Encoding') === 'gzip' ? r.body
@@ -1106,6 +1206,7 @@ button,input,textarea{touch-action:manipulation;}
   }
   var preloadedDataPromise = null;
   function preloadAssets(m) {
+    invalidateStaleAssetMarker(m).catch(function () {});
     if (!preloadedDataPromise) {
       preloadedDataPromise = data('gd_web.data?v=' + version(), m.data.size).catch(function (e) {
         fail(e);
@@ -1113,7 +1214,12 @@ button,input,textarea{touch-action:manipulation;}
       });
       preloadedDataPromise.catch(function () {});
     }
-    loadWasmModule(m).catch(fail);
+    var wasmPromise = loadWasmModule(m).catch(fail);
+    /* Once both halves are really on disk, publish the readiness marker so the
+       shell worker knows an offline boot is possible. Failure is fine here. */
+    Promise.all([preloadedDataPromise, wasmPromise]).then(function () {
+      markAssetsReady(m);
+    }, function () {});
   }
   function fail(e) {
     console.error(e);

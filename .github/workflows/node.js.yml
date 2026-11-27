@@ -97,3 +97,8 @@ jobs:
 
           print(f"JavaScript syntax check passed ({checked} checks).")
           PY
+
+      - name: Run offline service worker tests
+        run: |
+          node tests/sw-offline.test.js
+          node tests/loader-marker.test.js

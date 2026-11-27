@@ -145,6 +145,12 @@ If you don't add `?res`, the game picks a resolution by itself depending on your
 
 Offline mode works for the downloaded `index.html` file and, since the mobile update, for the hosted version too: after one complete online load the page installs a small service worker (skip it with `?sw=0`) that keeps the game shell available, so the cached chapters can be opened with no connection.
 
+The service worker and the game's own asset cache (`gdwasm-assets`, written by the page loader) are kept in sync so the shell and the game boot together:
+
+* **Shell updated, assets kept.** A successful online visit refreshes the cached page and removes older copies of it. The game's ~300 MB asset cache is never touched by the service worker, so it is not re-downloaded when the page updates.
+* **Incomplete download, honest message.** If the game files were not fully downloaded, opening the site offline shows a short notice that says so (with a Retry button) instead of a page that hangs on the loading bar. The same applies if the shell itself was never cached.
+* **Safe updates.** A missing or slow file during an update does not break the install, and a half-filled shell is never treated as ready. If an update happens while offline, the previous working shell is kept until a new one can be downloaded.
+
 Keep these limitations in mind:
 
 * **Online levels:** Searching for and accessing online levels requires an Internet connection.
