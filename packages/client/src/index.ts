@@ -4,6 +4,7 @@ import {resetPrinter, ui_renderComplete} from "./graphics/gui.js";
 import {createSplashState, resetGame, updateGame} from "./game/game.js";
 import {loadMainAtlas, loadSpotLightTexture} from "./assets/gfx.js";
 import {speak} from "./audio/context.js";
+import "./audio/audioDebug.js";
 import {updateStats} from "./utils/fpsMeter.js";
 import {updateSong} from "./audio/music.js";
 import {drawTextAligned, fnt, initFonts, updateFonts} from "./graphics/font.js";

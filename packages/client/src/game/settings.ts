@@ -59,6 +59,25 @@ export const settings: SettingsMap = {
     [Setting.FrameRateCap]: DEFAULT_FRAMERATE_LIMIT,
 } as const;
 
+// Settings change observers. The audio layer subscribes once on startup so that
+// toggling a flag is pushed to it immediately, instead of being polled every frame.
+export type SettingsChangeListener = <K extends keyof SettingsMap>(key: K, value: SettingsMap[K]) => void;
+
+const settingsChangeListeners = new Set<SettingsChangeListener>();
+
+export const onSettingsChange = (listener: SettingsChangeListener): (() => void) => {
+    settingsChangeListeners.add(listener);
+    return () => {
+        settingsChangeListeners.delete(listener);
+    };
+};
+
+const notifySettingsChange = <K extends keyof SettingsMap>(key: K, value: SettingsMap[K]): void => {
+    for (const listener of settingsChangeListeners) {
+        listener(key, value);
+    }
+};
+
 const getItem = (key: Setting | string): string | undefined => {
     try {
         return localStorage.getItem(prefix + key);
@@ -93,6 +112,7 @@ for (const key in settings) {
 export const setSetting = <K extends keyof SettingsMap>(key: K, value: SettingsMap[K]): SettingsMap[K] => {
     settings[key] = value;
     setItem(key, "" + value);
+    notifySettingsChange(key, value);
     return value;
 };
 

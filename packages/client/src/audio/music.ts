@@ -2,7 +2,7 @@ import {audioContext, audioMaster} from "./context.js";
 import {Snd, snd} from "../assets/sfx.js";
 import {fxRand} from "../utils/rnd.js";
 import {sin} from "../utils/math.js";
-import {hasSettingsFlag, SettingFlag} from "../game/settings.js";
+import {hasSettingsFlag, onSettingsChange, Setting, SettingFlag} from "../game/settings.js";
 
 // 0 1 2 3 4 5 6 7 8 9 10 11 12
 // 0   2 3   5   7 8   10    12
@@ -13,13 +13,47 @@ const scalenotes = [0, 2, 3, 5, 7, 8, 10, 12, 12 + 2, 12 + 3, 12 + 5, 12 + 7, 12
 const bassFilter = audioContext.createBiquadFilter();
 bassFilter.connect(audioMaster);
 
+// Every scheduled music voice is tracked here, including ones whose start
+// time is still in the future. Turning Music off stops and disconnects all of
+// them at once; natural completion removes each entry so the set never grows
+// unbounded.
+const activeMusicSources = new Set<AudioBufferSourceNode>();
+
 const playNote = (sndId: Snd, note: number, when: number, len = 1, dest = audioMaster) => {
     const s = audioContext.createBufferSource();
     s.buffer = snd[sndId];
     s.detune.value = note * 100; //2 ** ((note - 12) / 12);
 
     s.connect(dest);
+    s.onended = () => {
+        activeMusicSources.delete(s);
+        s.disconnect();
+    };
+    activeMusicSources.add(s);
     s.start(when, 0, len);
+};
+
+// Stop every scheduled/playing music voice and drop automation that has not
+// run yet. The beat clock (musicEndTime/currentBar) is intentionally left
+// untouched so timing keeps advancing and resumes without a backlog.
+const stopMusic = () => {
+    for (const source of activeMusicSources) {
+        try {
+            source.onended = null;
+            source.stop();
+        } catch {
+            // stop() throws if the source has already ended; nothing to do
+        }
+        source.disconnect();
+    }
+    activeMusicSources.clear();
+    const now = audioContext.currentTime;
+    try {
+        bassFilter.frequency.cancelScheduledValues(now);
+        bassFilter.Q.cancelScheduledValues(now);
+    } catch {
+        // ignore automation cancellation errors
+    }
 };
 
 let currentBar = 0;
@@ -80,6 +114,9 @@ export const updateSong = (mainMenu: boolean) => {
     const time = audioContext.currentTime;
     if (time >= musicEndTime) {
         const k = 60 / (110 + 15 * sin(time / 10)) / 4;
+        // Advance the beat clock unconditionally, even while muted: this keeps
+        // currentBar in sync and makes the next bar the single resume point,
+        // so muted bars are never queued and never replayed in a burst later.
         musicEndTime = time + 16 * k;
         if (hasSettingsFlag(SettingFlag.Music)) {
             generateNextBar(mainMenu, time, k);
@@ -87,3 +124,12 @@ export const updateSong = (mainMenu: boolean) => {
         ++currentBar;
     }
 };
+
+// Push-driven music switching: muting immediately tears down all scheduled
+// voices; unmuting does nothing here, the next bar boundary in updateSong
+// resumes playback on the still-running beat clock.
+onSettingsChange(key => {
+    if (key === Setting.Flags && !hasSettingsFlag(SettingFlag.Music)) {
+        stopMusic();
+    }
+});
