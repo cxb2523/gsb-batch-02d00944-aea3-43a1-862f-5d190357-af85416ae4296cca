@@ -32,9 +32,13 @@ export {
 
 export {
 	loadChart,
+	tryLoadChart,
 	detectFormat,
 	ChartLoadError,
+	type SafeChartLoadResult,
 } from "./chart/loader";
+
+export { selectDifficulty } from "./chart/difficulty";
 
 // Timing models
 export {
@@ -45,6 +49,15 @@ export {
 
 // Timing engine
 export { TimingEngine } from "./timing/engine";
+export {
+	DEFAULT_BPM,
+	DEFAULT_OFFSET,
+	normalizeBpmChanges,
+	normalizeStops,
+	normalizeOffset,
+	sanitizeBpmChanges,
+} from "./timing/normalize";
+export { resolveEffectiveTimeline, type EffectiveTimeline } from "./timing/effective";
 
 // Scoring models
 export {
@@ -74,6 +87,8 @@ export {
 	VirtualTimeProvider,
 	type TimeProvider,
 	type NoteState,
+	type ConductorConfig,
+	type ChartConductorConfig,
 } from "./conductor/conductor";
 
 // Input / Controller models

@@ -21,9 +21,17 @@ export class GameEngine {
 	private conductor: BrowserConductor;
 	private renderer: Renderer;
 	private audioPlayer: AudioPlayer;
-	private inputManager: InputManager;
-	private performanceMonitor: PerformanceMonitor;
+	private inputManager!: InputManager;
+	private performanceMonitor!: PerformanceMonitor;
 	private fpsCounter: FpsCounter | null = null;
+
+	private chart: Chart;
+	private difficulty: ChartDifficulty;
+	private globalOffset: number;
+	private readonly songOffset: number;
+	private readonly speedModifier: SpeedModifier | null;
+	private readonly gamepadConfig: GamepadConfig | null;
+	private readonly showFps: boolean;
 
 	private isRunning = false;
 	private isStopped = false;
@@ -40,27 +48,36 @@ export class GameEngine {
 		globalOffset = 0,
 		options: GameEngineOptions = {},
 	) {
-		this.conductor = new BrowserConductor(
-			chart,
-			difficulty,
-			globalOffset,
-			options.speedModifier ?? null,
-			options.songOffset ?? 0,
-		);
+		this.chart = chart;
+		this.difficulty = difficulty;
+		this.globalOffset = globalOffset;
+		this.songOffset = options.songOffset ?? 0;
+		this.speedModifier = options.speedModifier ?? null;
+		this.gamepadConfig = options.gamepadConfig ?? null;
+		this.showFps = options.showFps ?? false;
+
+		this.conductor = new BrowserConductor(chart, difficulty, globalOffset, this.speedModifier, this.songOffset);
 		this.renderer = new Renderer(canvas, options.rendererOptions);
 		this.audioPlayer = new AudioPlayer(audioUrl);
+		this.bindInput();
+	}
 
+	/**
+	 * Create the input manager and wire it to the current conductor/renderer.
+	 * Re-run whenever the conductor is replaced so input targets the new run.
+	 */
+	private bindInput(): void {
 		// Validate that the arrows preset exists
 		const arrowsPreset = CONTROLLER_PRESETS.arrows;
 		if (!arrowsPreset) {
 			throw new Error("Failed to load 'arrows' controller preset");
 		}
-		this.inputManager = new InputManager(arrowsPreset, options.gamepadConfig);
+		this.inputManager = new InputManager(arrowsPreset, this.gamepadConfig);
 
 		// Setup performance monitoring
 		this.performanceMonitor = new PerformanceMonitor();
 
-		if (options.showFps) {
+		if (this.showFps) {
 			this.fpsCounter = new FpsCounter(this.performanceMonitor);
 		}
 
@@ -88,6 +105,56 @@ export class GameEngine {
 		this.conductor.onComboChange = (combo) => {
 			this.renderer.updateCombo(combo);
 		};
+	}
+
+	/**
+	 * Swap in a different difficulty and rebuild the conductor from that
+	 * difficulty's effective timeline (BPM/stops/offset). The old timeline is
+	 * never reused and the score/note state resets. If the game was already
+	 * running (or paused), it restarts from the beginning on the new timeline.
+	 */
+	setDifficulty(difficulty: ChartDifficulty): void {
+		const wasActive = this.isRunning && !this.isStopped;
+
+		this.difficulty = difficulty;
+		this.rebuildConductor(difficulty);
+
+		if (!wasActive) return;
+
+		// Restart audio and conductor so the new timeline drives a fresh run.
+		this.isPaused = false;
+		this.audioPlayer.play();
+		this.conductor.start();
+		this.lastFrameTime = performance.now();
+		if (this.rafId === null) {
+			this.rafId = requestAnimationFrame(this.gameLoop);
+		}
+	}
+
+	private rebuildConductor(difficulty: ChartDifficulty): void {
+		// Tear down input listeners bound to the previous conductor.
+		this.inputManager.destroy();
+		if (this.fpsCounter) {
+			this.fpsCounter.destroy();
+			this.fpsCounter = null;
+		}
+
+		this.conductor.stop();
+		this.conductor = new BrowserConductor(
+			this.chart,
+			difficulty,
+			this.globalOffset,
+			this.speedModifier,
+			this.songOffset,
+		);
+		this.bindInput();
+	}
+
+	/**
+	 * The conductor currently driving gameplay (exposed for tests/diagnostics).
+	 */
+	getConductor(): BrowserConductor {
+		return this.conductor;
 	}
 
 	async start(): Promise<void> {

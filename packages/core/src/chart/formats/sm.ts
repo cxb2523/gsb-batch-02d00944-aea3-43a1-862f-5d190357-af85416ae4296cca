@@ -1,3 +1,4 @@
+import { normalizeOffset, normalizeStops, sanitizeBpmChanges } from "../../timing/normalize";
 import type { BPMChange, Chart, ChartDifficulty, ChartMetadata, Note, NoteType, Stop, TimeSignature } from "../model";
 
 // SM note characters
@@ -25,10 +26,14 @@ export class SMParseError extends Error {
 
 export function parseSM(content: string): Chart {
 	try {
-		const metadata = parseMetadata(content);
-		const bpmChanges = parseBPMChanges(content);
-		const stops = parseStops(content);
-		const offset = parseOffset(content);
+		// File-level timing tags must only be read from the header. SSC charts may
+		// repeat #BPMS/#STOPS/#OFFSET inside individual #NOTEDATA sections; those
+		// are per-difficulty overrides and must not leak into the file-level values.
+		const header = getHeaderContent(content);
+		const metadata = parseMetadata(header);
+		const bpmChanges = parseBPMChanges(header);
+		const stops = parseStops(header);
+		const offset = parseOffset(header);
 		const difficulties = parseDifficulties(content);
 
 		if (difficulties.length === 0) {
@@ -46,6 +51,19 @@ export function parseSM(content: string): Chart {
 		if (error instanceof SMParseError) throw error;
 		throw new SMParseError(`Failed to parse SM file: ${error}`);
 	}
+}
+
+/**
+ * Return the portion of the file before the first notedata/notes section.
+ * #BPMS/#STOPS/#OFFSET found here are file-level timing tags; the same tags
+ * inside a section are per-difficulty overrides.
+ */
+function getHeaderContent(content: string): string {
+	const sscStart = content.search(/#NOTEDATA:/i);
+	const smStart = content.search(/#NOTES2?:/i);
+	const candidates = [sscStart, smStart].filter((index) => index >= 0);
+	if (candidates.length === 0) return content;
+	return content.slice(0, Math.min(...candidates));
 }
 
 function parseMetadata(content: string): ChartMetadata {
@@ -178,9 +196,12 @@ function parseDifficulties(content: string): ChartDifficulty[] {
 				name: normalizeDifficultyName(difficultyName ?? "Medium"),
 				meter: Number.isNaN(meter) || meter < 1 ? 1 : meter,
 				notes,
-				// Timing overrides (only if present)
-				bpmChanges: chartBpms.length > 0 ? chartBpms : undefined,
-				stops: chartStops.length > 0 ? chartStops : undefined,
+				// Timing overrides. A tag that appears in the difficulty's
+				// section is an override even when its list is empty (an explicit
+				// "#STOPS:;" means "this difficulty has no stops"). Absent tags
+				// stay undefined so the file-level value applies.
+				bpmChanges: chartBpms && chartBpms.length > 0 ? chartBpms : undefined,
+				stops: chartStops,
 				offset: chartOffset,
 				// Metadata
 				chartName,
@@ -321,58 +342,57 @@ function normalizeDifficultyName(name: string): ChartDifficulty["name"] {
 	return mapping[normalized] ?? "Medium";
 }
 
-// Helper for extracting SSC per-chart BPM changes
-function extractBPMChanges(content: string): BPMChange[] {
+// Helper for extracting SSC per-chart BPM changes.
+// Returns undefined when the tag is absent so callers can fall back to the
+// file-level timeline instead of treating "no tag" as "empty override".
+function extractBPMChanges(content: string): BPMChange[] | undefined {
 	const match = content.match(/#BPMS:([^;]*);/i);
-	if (!match?.[1]?.trim()) return [];
+	if (!match) return undefined;
+	if (!match[1]?.trim()) return [];
 
-	return match[1]
-		.split(",")
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.includes("="))
-		.map((entry) => {
-			const [beatStr, bpmStr] = entry.split("=");
-			const beat = Number.parseFloat(beatStr?.trim() ?? "");
-			const bpm = Number.parseFloat(bpmStr?.trim() ?? "");
-
-			if (Number.isNaN(beat) || Number.isNaN(bpm) || bpm <= 0) {
-				return null;
-			}
-			return { beat, bpm };
-		})
-		.filter((x): x is BPMChange => x !== null)
-		.sort((a, b) => a.beat - b.beat);
+	return sanitizeBpmChanges(
+		match[1]
+			.split(",")
+			.map((entry) => entry.trim())
+			.filter((entry) => entry.includes("="))
+			.map((entry) => {
+				const [beatStr, bpmStr] = entry.split("=");
+				const beat = Number.parseFloat(beatStr?.trim() ?? "");
+				const bpm = Number.parseFloat(bpmStr?.trim() ?? "");
+				return { beat, bpm };
+			}),
+	);
 }
 
-// Helper for extracting SSC per-chart stops
-function extractStops(content: string): Stop[] {
+// Helper for extracting SSC per-chart stops.
+// - undefined: tag absent, or present but unparseable (fall back to file level)
+// - []: tag explicitly present but empty ("this difficulty has no stops")
+function extractStops(content: string): Stop[] | undefined {
 	const match = content.match(/#STOPS:([^;]*);/i);
-	if (!match?.[1]?.trim()) return [];
+	if (!match) return undefined;
+	if (!match[1]?.trim()) return [];
 
-	return match[1]
-		.split(",")
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.includes("="))
-		.map((entry) => {
-			const [beatStr, durationStr] = entry.split("=");
-			const beat = Number.parseFloat(beatStr?.trim() ?? "");
-			const duration = Number.parseFloat(durationStr?.trim() ?? "");
+	const stops = normalizeStops(
+		match[1]
+			.split(",")
+			.map((entry) => entry.trim())
+			.filter((entry) => entry.includes("="))
+			.map((entry) => {
+				const [beatStr, durationStr] = entry.split("=");
+				const beat = Number.parseFloat(beatStr?.trim() ?? "");
+				const duration = Number.parseFloat(durationStr?.trim() ?? "");
+				return { beat, duration };
+			}),
+	);
 
-			if (Number.isNaN(beat) || Number.isNaN(duration) || duration <= 0) {
-				return null;
-			}
-			return { beat, duration };
-		})
-		.filter((x): x is Stop => x !== null)
-		.sort((a, b) => a.beat - b.beat);
+	return stops.length > 0 ? stops : undefined;
 }
 
 // Helper for extracting SSC per-chart offset
 function extractOffset(content: string): number | undefined {
 	const match = content.match(/#OFFSET:([^;]+);/i);
 	if (!match?.[1]) return undefined;
-	const offset = Number.parseFloat(match[1].trim());
-	return Number.isNaN(offset) ? undefined : offset;
+	return normalizeOffset(Number.parseFloat(match[1].trim()));
 }
 
 // Helper for extracting SSC string tags

@@ -1,9 +1,10 @@
-import type { BPMChange, Note, Stop } from "../chart/model";
+import type { BPMChange, Chart, ChartDifficulty, Note, Stop } from "../chart/model";
 import { JudgmentEngine } from "../judgment/engine";
 import type { SpeedModifier } from "../mods/model";
 import { calculateScrollSpeed } from "../mods/speed";
 import { ScoringEngine } from "../scoring/engine";
 import type { FinalScore, JudgmentResult } from "../scoring/model";
+import { resolveEffectiveTimeline } from "../timing/effective";
 import { TimingEngine } from "../timing/engine";
 
 /**
@@ -56,6 +57,16 @@ export interface NoteState {
 /**
  * Configuration for Conductor
  */
+export interface ChartConductorConfig {
+	chart: Chart;
+	/** Difficulty whose effective #BPMS/#STOPS/#OFFSET drive the timeline. */
+	difficulty?: ChartDifficulty | null;
+	notes?: Note[];
+	timeProvider: TimeProvider;
+	globalOffset?: number;
+	speedModifier?: SpeedModifier | null;
+}
+
 export interface ConductorConfig {
 	bpmChanges: BPMChange[];
 	stops: Stop[];
@@ -73,13 +84,13 @@ export interface ConductorConfig {
  * Visual interpolation uses frame delta, but all game logic uses audio time.
  */
 export class Conductor {
-	private readonly timingEngine: TimingEngine;
+	private timingEngine: TimingEngine;
 	private readonly judgmentEngine: JudgmentEngine;
-	private readonly scoringEngine: ScoringEngine;
+	private scoringEngine = new ScoringEngine(0);
 	private readonly timeProvider: TimeProvider;
 
-	private readonly noteStates: Map<Note, NoteState> = new Map();
-	private readonly songDuration: number;
+	private noteStates: Map<Note, NoteState> = new Map();
+	private songDuration = 0;
 	private startTime = 0;
 	private isPlaying = false;
 	private pausedAt: number | null = null;
@@ -90,6 +101,7 @@ export class Conductor {
 	public onMiss?: (note: Note) => void;
 	public onComboChange?: (combo: number) => void;
 
+	constructor(config: ChartConductorConfig);
 	constructor(config: ConductorConfig);
 	constructor(
 		bpmChanges: BPMChange[],
@@ -100,14 +112,14 @@ export class Conductor {
 		globalOffset?: number,
 	);
 	constructor(
-		configOrBpmChanges: ConductorConfig | BPMChange[],
+		configOrBpmChanges: ChartConductorConfig | ConductorConfig | BPMChange[],
 		stops?: Stop[],
 		offset?: number,
 		notes?: Note[],
 		timeProvider?: TimeProvider,
 		globalOffset?: number,
 	) {
-		// Parse arguments - support both config object and legacy parameters
+		// Parse arguments - support chart config, explicit config, and legacy parameters
 		let config: ConductorConfig;
 		if (Array.isArray(configOrBpmChanges)) {
 			// Legacy constructor signature
@@ -120,20 +132,41 @@ export class Conductor {
 				globalOffset: globalOffset ?? 0,
 				speedModifier: null,
 			};
+		} else if ("chart" in configOrBpmChanges) {
+			// Chart-aware signature: resolve the difficulty's effective timeline.
+			const timeline = resolveEffectiveTimeline(configOrBpmChanges.chart, configOrBpmChanges.difficulty ?? null);
+			const difficulty = configOrBpmChanges.difficulty ?? null;
+			config = {
+				bpmChanges: timeline.bpmChanges,
+				stops: timeline.stops,
+				offset: timeline.offset,
+				notes: configOrBpmChanges.notes ?? difficulty?.notes ?? [],
+				timeProvider: configOrBpmChanges.timeProvider,
+				globalOffset: configOrBpmChanges.globalOffset ?? 0,
+				speedModifier: configOrBpmChanges.speedModifier ?? null,
+			};
 		} else {
 			// Config object signature
 			config = configOrBpmChanges;
 		}
 
-		this.timingEngine = new TimingEngine(config.bpmChanges, config.stops, config.offset);
 		this.judgmentEngine = new JudgmentEngine({ globalOffset: config.globalOffset ?? 0 });
-		this.scoringEngine = new ScoringEngine(config.notes.length);
 		this.timeProvider = config.timeProvider;
 		this.speedModifier = config.speedModifier ?? null;
 
-		// Initialize note states and calculate song duration
+		this.timingEngine = new TimingEngine(config.bpmChanges, config.stops, config.offset);
+		this.applyNotes(config.notes);
+	}
+
+	/**
+	 * Build the note states and score state for a fresh run.
+	 */
+	private applyNotes(notes: readonly Note[]): void {
+		this.noteStates = new Map();
+		this.scoringEngine = new ScoringEngine(notes.length);
+
 		let lastBeat = 0;
-		for (const note of config.notes) {
+		for (const note of notes) {
 			this.noteStates.set(note, { note, hit: false, missed: false });
 			if (note.beat > lastBeat) {
 				lastBeat = note.beat;
@@ -141,6 +174,49 @@ export class Conductor {
 		}
 		// Cache song duration (time of last note + 1 beat buffer)
 		this.songDuration = this.timingEngine.getAudioTimeAtBeat(lastBeat + 1);
+
+		// A rebuilt timeline is a new run: reset transport state so no elapsed
+		// time or combo from the previous run leaks in.
+		this.isPlaying = false;
+		this.pausedAt = null;
+		this.startTime = 0;
+	}
+
+	/**
+	 * Rebuild the timing engine from a chart + difficulty (or fresh timing
+	 * values) so switching difficulty or restarting never reuses a cached
+	 * timeline. Note states and score are reset for the rebuilt run.
+	 */
+	rebuildTimeline(chart: Chart, difficulty: ChartDifficulty | null, notes?: readonly Note[]): void;
+	rebuildTimeline(bpmChanges: BPMChange[], stops: Stop[], offset: number, notes: readonly Note[]): void;
+	rebuildTimeline(
+		chartOrBpms: Chart | BPMChange[],
+		difficultyOrStops: ChartDifficulty | null | Stop[],
+		notesOrOffset?: readonly Note[] | number,
+		maybeNotes?: readonly Note[],
+	): void {
+		if (Array.isArray(chartOrBpms)) {
+			const bpmChanges = chartOrBpms;
+			const stops = Array.isArray(difficultyOrStops) ? difficultyOrStops : [];
+			const offset = typeof notesOrOffset === "number" ? notesOrOffset : 0;
+			const notes = maybeNotes ?? [];
+			this.timingEngine = new TimingEngine(bpmChanges, stops, offset);
+			this.applyNotes(notes);
+			return;
+		}
+
+		const difficulty = Array.isArray(difficultyOrStops) ? null : difficultyOrStops;
+		const notes = Array.isArray(notesOrOffset) ? notesOrOffset : (difficulty?.notes ?? []);
+		const timeline = resolveEffectiveTimeline(chartOrBpms, difficulty);
+		this.timingEngine = new TimingEngine(timeline.bpmChanges, timeline.stops, timeline.offset);
+		this.applyNotes(notes);
+	}
+
+	/**
+	 * The effective timeline (BPM, stops, offset) currently in use.
+	 */
+	getTimeline(): { bpmChanges: readonly BPMChange[]; stops: readonly Stop[]; offset: number } {
+		return this.timingEngine.getTimeline();
 	}
 
 	/**
@@ -391,10 +467,19 @@ export class Conductor {
 	}
 
 	/**
-	 * Convert beat to time (for rendering)
+	 * Convert beat to audio time in seconds (for rendering/judgment).
+	 * Includes stops and the effective (difficulty-resolved) offset.
 	 */
 	beatToTime(beat: number): number {
 		return this.timingEngine.beatToTime(beat);
+	}
+
+	/**
+	 * Convert audio time in seconds back to a beat position.
+	 * Inverse of {@link beatToTime} within floating point tolerance.
+	 */
+	timeToBeat(time: number): number {
+		return this.timingEngine.timeToBeat(time);
 	}
 
 	/**

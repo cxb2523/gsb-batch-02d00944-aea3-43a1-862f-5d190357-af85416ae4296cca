@@ -50,4 +50,29 @@ export function loadChart(content: string, filename: string): Chart {
 	}
 }
 
+export interface SafeChartLoadResult {
+	chart: Chart | null;
+	error: ChartLoadError | null;
+}
+
+/**
+ * Load a chart without throwing. Returns a deterministic result so callers can
+ * fall back (e.g. continue with defaults) when a file is missing or malformed,
+ * instead of dealing with a thrown error mid-flow.
+ */
+export function tryLoadChart(content: string, filename: string): SafeChartLoadResult {
+	try {
+		return { chart: loadChart(content, filename), error: null };
+	} catch (error) {
+		const wrapped =
+			error instanceof ChartLoadError
+				? error
+				: new ChartLoadError(
+						`Failed to load ${filename}: ${error instanceof Error ? error.message : String(error)}`,
+						error instanceof Error ? error : undefined,
+					);
+		return { chart: null, error: wrapped };
+	}
+}
+
 export { SMParseError, JSONParseError };

@@ -1,4 +1,4 @@
-import { loadChart } from "@stepfever/core";
+import { loadChart, selectDifficulty } from "@stepfever/core";
 import { PauseMenuController } from "../engine/PauseMenuController";
 import { MultiplayerEngine } from "../multiplayer/MultiplayerEngine";
 import type { PlayerResult } from "../multiplayer/PlayerState";
@@ -89,11 +89,12 @@ export class MultiplayerGameplayScreen implements Screen {
 			const chart = await loadChart(chartData, chartPath);
 			if (!this.isMounted) return;
 
-			// Find the selected difficulty in the chart
-			const chartDifficulty = chart.difficulties.find((d) => d.name === selectedDifficulty.name);
+			// Find the selected difficulty, falling back deterministically when the
+			// name is missing/renamed.
+			const chartDifficulty = selectDifficulty(chart, selectedDifficulty.name, selectedDifficulty.level);
 
 			if (!chartDifficulty) {
-				throw new Error("Difficulty not found in chart");
+				throw new Error("Chart has no playable difficulties");
 			}
 
 			// Derive audio file path from chart path (same directory)
