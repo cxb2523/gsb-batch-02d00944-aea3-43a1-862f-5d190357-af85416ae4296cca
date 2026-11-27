@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>EightBallGame state-chain acceptance</title>
+    <style>
+      body { font-family: monospace; margin: 20px; background: #1e1e1e; color: #d4d4d4; }
+      h1 { color: #fff; }
+      pre { white-space: pre-wrap; }
+      .pass { color: #4ec9b0; }
+      .fail { color: #f48771; font-weight: bold; }
+      .suite { color: #569cd6; margin-top: 12px; }
+      button { padding: 8px 16px; font-size: 14px; cursor: pointer; }
+      #summary { margin-top: 16px; padding: 12px; border-radius: 4px; font-weight: bold; }
+      #summary.ok { background: #0f3d2e; color: #4ec9b0; }
+      #summary.bad { background: #4d1f1f; color: #f48771; }
+    </style>
+  </head>
+  <body>
+    <h1>EightBallGame state-chain acceptance</h1>
+    <p>
+      Loads the <strong>real</strong> production sources
+      (<code>js/Ball.js</code>, <code>js/WhiteBall.js</code>, <code>js/Game.js</code>,
+      <code>js/EightBallGame.js</code>) against deterministic fakes and a fake
+      clock, then runs every state-chain scenario. No WebGL or physics engine needed.
+    </p>
+    <button id="run" type="button">Run acceptance checks</button>
+    <div id="summary"></div>
+    <pre id="log"></pre>
+
+    <!-- Test infrastructure first, then the real sources in index.html order -->
+    <script src="acceptance-core.js"></script>
+    <script src="../js/Ball.js"></script>
+    <script src="../js/WhiteBall.js"></script>
+    <script src="../js/Game.js"></script>
+    <script src="../js/EightBallGame.js"></script>
+    <script src="acceptance-tests.js"></script>
+    <script>
+      document.getElementById('run').onclick = function () {
+        // Route the assert output into the page instead of only the console.
+        var logEl = document.getElementById('log');
+        var summaryEl = document.getElementById('summary');
+        logEl.textContent = '';
+
+        var lines = [];
+
+        // Wrap console.log so AssertionLog.print output is captured.
+        var realConsoleLog = console.log.bind(console);
+        console.log = function () {
+          var msg = Array.prototype.slice.call(arguments).join(' ');
+          lines.push(msg);
+          realConsoleLog(msg);
+        };
+
+        var passedBefore = 0;
+        try {
+          var allPassed = AcceptanceTests.runAll();
+          console.log = realConsoleLog;
+
+          var html = '';
+          for (var i = 0; i < lines.length; i++) {
+            var cls = '';
+            if (lines[i].indexOf('[suite]') === 0) {
+              cls = 'suite';
+            } else if (lines[i].indexOf('FAIL') > -1) {
+              cls = 'fail';
+            } else if (lines[i].indexOf('PASSED:') > -1 || lines[i].indexOf('ALL ACCEPTANCE') > -1) {
+              cls = 'pass';
+            }
+            html += '<div class="' + cls + '">' + escapeHtml(lines[i]) + '</div>';
+          }
+          logEl.innerHTML = html;
+
+          summaryEl.className = allPassed ? 'ok' : 'bad';
+          summaryEl.textContent = allPassed
+            ? 'ALL ACCEPTANCE CHECKS PASSED'
+            : 'SOME CHECKS FAILED — see log below and the browser console';
+        } catch (e) {
+          console.log = realConsoleLog;
+          summaryEl.className = 'bad';
+          summaryEl.textContent = 'HARNESS ERROR: ' + (e.message || e);
+          logEl.textContent = lines.join('\n') + '\n\n' + (e.stack || e);
+        }
+      };
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+    </script>
+  </body>
+</html>

@@ -46,11 +46,20 @@ WhiteBall.prototype.hitForward = function (strength) {
   this.rigidBody.applyImpulse(force, ballPoint);
 };
 
-/** Resets the position to this.defaultPosition */
+/** Resets the position to the head spot (this.defaultPosition).
+    The cue ball is never removed from the table on a scratch: it is respotted
+    and kept in play. The `fallen` flag must be reset, otherwise a later
+    scratch would no longer be detected. Assigned groups are not touched here
+    (that policy lives in EightBallGame). */
 WhiteBall.prototype.onEnterHole = function () {
   this.rigidBody.velocity = new CANNON.Vec3(0);
   this.rigidBody.angularVelocity = new CANNON.Vec3(0);
   this.rigidBody.position.copy(this.defaultPosition);
+  // Make the respotted cue ball count as immediately at rest, so the
+  // "balls at rest" watcher can settle the shot without waiting on it.
+  this.rigidBody.sleep();
+  this.mesh.position.copy(this.rigidBody.position);
+  this.fallen = false;
   eightballgame.whiteBallEnteredHole();
 };
 

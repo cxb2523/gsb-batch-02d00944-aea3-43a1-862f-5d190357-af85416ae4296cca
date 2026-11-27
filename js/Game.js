@@ -49,3 +49,68 @@ Game.prototype.ballHit = function (strength) {
     this.balls[0].hitForward(strength);
   }
 };
+
+/** True only when every ball currently on the table is sleeping.
+    The shot-watch timer uses this single predicate, so a new turn can never
+    be opened while any ball is still rolling. */
+Game.prototype.allBallsResting = function () {
+  for (var i = 0; i < this.balls.length; i++) {
+    var ball = this.balls[i];
+    // Pocketed colored balls stay in the array but their bodies are removed
+    // from the world; skip them.
+    if (ball.fallen && ball !== this.balls[0]) {
+      continue;
+    }
+    if (ball.rigidBody.sleepState !== CANNON.Body.SLEEPING) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** Re-spots every ball for a fresh rack and restores each ball's fallen flag.
+    Used by EightBallGame.restart(). */
+Game.prototype.resetRack = function () {
+  // The initial layout, mirroring the constructor.
+  var X_offset = Table.LEN_X / 4;
+  var X_offset_2 = 1.72;
+  var spots = [
+    this.balls[0].defaultPosition,
+
+    new CANNON.Vec3(X_offset, Ball.RADIUS, 4 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset, Ball.RADIUS, 2 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset, Ball.RADIUS, 0),
+    new CANNON.Vec3(X_offset, Ball.RADIUS, -2 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset, Ball.RADIUS, -4 * Ball.RADIUS),
+
+    new CANNON.Vec3(X_offset - X_offset_2 * Ball.RADIUS, Ball.RADIUS, 3 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset - X_offset_2 * Ball.RADIUS, Ball.RADIUS, Ball.RADIUS),
+    new CANNON.Vec3(X_offset - X_offset_2 * Ball.RADIUS, Ball.RADIUS, -1 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset - X_offset_2 * Ball.RADIUS, Ball.RADIUS, -3 * Ball.RADIUS),
+
+    new CANNON.Vec3(X_offset - X_offset_2 * 2 * Ball.RADIUS, Ball.RADIUS, 2 * Ball.RADIUS),
+    new CANNON.Vec3(X_offset - X_offset_2 * 2 * Ball.RADIUS, Ball.RADIUS, 0),
+    new CANNON.Vec3(X_offset - X_offset_2 * 2 * Ball.RADIUS, Ball.RADIUS, -2 * Ball.RADIUS),
+
+    new CANNON.Vec3(X_offset - X_offset_2 * 3 * Ball.RADIUS, Ball.RADIUS, Ball.RADIUS),
+    new CANNON.Vec3(X_offset - X_offset_2 * 3 * Ball.RADIUS, Ball.RADIUS, -1 * Ball.RADIUS),
+
+    new CANNON.Vec3(X_offset - X_offset_2 * 4 * Ball.RADIUS, Ball.RADIUS, 0)
+  ];
+
+  for (var i = 0; i < this.balls.length; i++) {
+    var ball = this.balls[i];
+    var spot = spots[i];
+
+    if (ball.fallen) {
+      // Re-attach a previously pocketed body.
+      world.addBody(ball.rigidBody);
+    }
+    ball.fallen = false;
+    ball.rigidBody.velocity = new CANNON.Vec3(0);
+    ball.rigidBody.angularVelocity = new CANNON.Vec3(0);
+    ball.rigidBody.position.copy(spot);
+    ball.rigidBody.sleep();
+    ball.mesh.position.copy(spot);
+  }
+};

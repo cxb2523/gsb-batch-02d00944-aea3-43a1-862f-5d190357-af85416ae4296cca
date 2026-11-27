@@ -33,6 +33,14 @@ Ball.envMap = cubeTextureLoader.load(Ball.envMapUrls, function (tex) {
 });
 
 Ball.prototype.onEnterHole = function () {
+  // The `fallen` flag (set in tick()) makes this fire at most once per
+  // pocketing. This guard additionally drops stale notifications that arrive
+  // after the match ended, so they can never trigger a second settlement.
+  if (typeof eightballgame !== 'undefined' && eightballgame &&
+      (eightballgame.state === 'gameover' ||
+       eightballgame.state === 'destroyed')) {
+    return;
+  }
   this.rigidBody.velocity = new CANNON.Vec3(0);
   this.rigidBody.angularVelocity = new CANNON.Vec3(0);
   world.removeBody(this.rigidBody);
