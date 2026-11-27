@@ -66,6 +66,19 @@ jQuery(function ($) {
     this.running = true;
     // Controls whether mines were assigned to cells yet. First click should always be safe.
     this.minesDealt = false;
+    // Cancelable state-convergence bookkeeping. Every board "generation"
+    // (initial load, new game or difficulty switch) gets a monotonically
+    // increasing roundId that is stamped on every worker request. Replies
+    // whose roundId no longer matches the visible board are discarded.
+    this.roundId = 0;
+    this.jobSeq = 0;
+    // Ids of jobs whose replies are still in flight for the current round.
+    this.pendingJobs = {};
+    // Handle of the single allowed stopwatch interval (null when stopped).
+    this.timer = null;
+    this.paused = false;
+    // Overridable in tests so the stopwatch can be advanced deterministically.
+    this.timerIntervalMs = 1000;
     this.defaults = {
       selector: '#minesweeper',
       boardSize: levels.beginner.boardSize,
@@ -87,24 +100,59 @@ jQuery(function ($) {
         msUI.before('<div class="invisible ajax-loading"></div>');
       }
       msObj.initWorkers(msObj.options.pathToCellToucher);
-      msObj.clearBoard();
-      msObj.redrawBoard();
-      msObj.resetDisplays();
+      msObj.startNewGame();
       msObj.initHandlers(msUI);
       msObj.initCleanUpTimer();
       return msObj;
     };
 
     /**
+     * Single cancelable convergence point for every board generation:
+     * initial load, "New Game" and difficulty switches all funnel here.
+     * It invalidates in-flight worker replies from the previous board,
+     * tears down any running stopwatch and resets pause/mine state before
+     * the new board is built.
+     */
+    this.startNewGame = function () {
+      // Any reply still in flight belongs to a dead board now.
+      msObj.roundId += 1;
+      msObj.jobSeq = 0;
+      msObj.pendingJobs = {};
+      msObj.hideLoading();
+      // Exactly one stopwatch may ever run; stop and forget the old one.
+      msObj.stopTimer();
+      msObj.paused = false;
+      msObj.running = true;
+      if (msObj.board) {
+        msObj.board.removeClass('paused');
+      }
+      $('.msPause').html('Pause');
+      // On the initial generation the settings template does not exist
+      // yet (clearBoard builds it); this.options already holds the
+      // defaults. Later generations read the live level controls.
+      if ($('#level').length) {
+        msObj.setBoardOptions();
+      }
+      msObj.clearBoard();
+      msObj.redrawBoard();
+      msObj.resetDisplays();
+    };
+
+    /**
      *
      * @param taskType get_adjacent, touch_adjacent, or calc_win
      * @param payload number or object with {x: ?, y: ?}
+     *
+     * Every request is stamped with the current roundId and a unique jobId.
+     * The round id is echoed back by the worker (or the synchronous runner)
+     * so stale replies can be recognized and discarded.
      */
     this.callWorker = function (taskType, payload) {
-      $('.ajax-loading').removeClass('invisible');
       let job = {
         type: taskType, // message type
         grid: msObj.grid,
+        roundId: msObj.roundId,
+        jobId: msObj.jobSeq++,
       };
       if (typeof payload === 'number') {
         job.mines = payload;
@@ -112,7 +160,18 @@ jQuery(function ($) {
         job.x = payload.x;
         job.y = payload.y;
       }
-      msObj.worker.postMessage(JSON.stringify(job));
+      msObj.pendingJobs[job.jobId] = true;
+      msObj.showLoading();
+      if (msObj.worker) {
+        // Asynchronously, on the background thread.
+        msObj.worker.postMessage(JSON.stringify(job));
+      } else {
+        // Synchronous branch: same stamping, same reply validation.
+        if (!window.runMinesweeperJob) {
+          throw 'Could not load ' + msObj.options.pathToCellToucher;
+        }
+        msObj.handleWorkerMessage(window.runMinesweeperJob(job));
+      }
     };
 
     this.initWorkers = function (wPath) {
@@ -124,8 +183,10 @@ jQuery(function ($) {
           msObj.handleWorkerMessage(data);
         };
       } else {
+        // The synchronous functions from cell_toucher.js run on the main thread.
+        msObj.worker = null;
         alert(
-          'Minesweeper requires Web Worker support. ' +
+          'Web Worker support not detected; falling back to synchronous mode. ' +
             'See https://browser-update.org/update.html'
         );
       }
@@ -222,15 +283,7 @@ jQuery(function ($) {
 
       $('.new-game').on('click', function (ev) {
         ev.preventDefault();
-        msObj.stopTimer();
-        msObj.timer = '';
-        msObj.running = true;
-        msObj.paused = false;
-        msObj.board.removeClass('paused');
-        msObj.setBoardOptions();
-        msObj.clearBoard();
-        msObj.redrawBoard();
-        msObj.resetDisplays();
+        msObj.startNewGame();
       });
 
       $('#level').on('change', function () {
@@ -240,6 +293,7 @@ jQuery(function ($) {
         } else {
           input.prop('disabled', true);
         }
+        // Difficulty switch uses the same cancelable chain as New Game.
         $('.new-game').trigger('click');
       });
 
@@ -276,9 +330,27 @@ jQuery(function ($) {
         if (msObj.paused) {
           msObj.resumeGame();
         } else if (msObj.timer) {
+          // Only a running stopwatch can be paused; this also guards
+          // against re-arming an interval after the game ended.
           msObj.pauseGame();
         }
       });
+    };
+
+    this.showLoading = function () {
+      $('.ajax-loading').removeClass('invisible');
+    };
+
+    this.hideLoading = function () {
+      $('.ajax-loading').addClass('invisible');
+    };
+
+    // The spinner only disappears once every job of the current round has
+    // settled, so a stale reply can never hide a fresh job's indicator.
+    this.hideLoadingIfIdle = function () {
+      if (Object.keys(msObj.pendingJobs).length === 0) {
+        msObj.hideLoading();
+      }
     };
 
     /**
@@ -286,10 +358,15 @@ jQuery(function ($) {
      * @param cell jQuery representation of cell
      */
     this.handleRightClick = function (cell) {
-      if (!(cell instanceof jQuery)) {
+      if (!msObj.isJQuery(cell)) {
         throw 'Parameter must be jQuery instance';
       }
       if (!msObj.running) {
+        return;
+      }
+      // While paused the board is hidden and clicks must not place mines,
+      // start the stopwatch or touch any cell.
+      if (msObj.paused) {
         return;
       }
       let obj = msObj.getCellObj(cell);
@@ -328,10 +405,15 @@ jQuery(function ($) {
     this.handleLeftClick = function (cell) {
       // cell = jQuery object
       // obj = memory state
-      if (!(cell instanceof jQuery)) {
+      if (!msObj.isJQuery(cell)) {
         throw 'Parameter must be jQuery instance';
       }
       if (!msObj.running) {
+        return;
+      }
+      // While paused the board is hidden and clicks must not place mines,
+      // start the stopwatch or touch any cell.
+      if (msObj.paused) {
         return;
       }
       if (!msObj.timer) {
@@ -362,18 +444,10 @@ jQuery(function ($) {
         return;
       }
 
-      if (msObj.worker) {
-        // Asynchronously
-        msObj.callWorker('touch_adjacent', obj);
-      } else {
-        // Synchronously
-        if (!window.touchAdjacent) {
-          throw 'Could not load ' + msObj.options.pathToCellToucher;
-        }
-        msObj.grid = window.touchAdjacent(obj, msObj.grid);
-        // redraw board from memory representation
-        msObj.redrawBoard();
-      }
+      // Worker and synchronous branches share the round-tagged call path;
+      // callWorker routes to the appropriate runner and every reply
+      // (immediate or delayed) is validated against the current round.
+      msObj.callWorker('touch_adjacent', obj);
     };
 
     this.pauseGame = function () {
@@ -389,13 +463,28 @@ jQuery(function ($) {
     this.resumeGame = function () {
       // show board
       msObj.board.removeClass('paused');
-      // resume stopwatch
+      // resume stopwatch from the value shown before pausing
       msObj.resumeTimer();
       // toggle button
       msObj.paused = false;
     };
 
     this.handleWorkerMessage = function (data) {
+      // A New Game / difficulty switch invalidated this reply before it
+      // arrived. Drop every effect it would have had on the visible board
+      // and release the loading indicator instead of painting stale cells.
+      if (typeof data.roundId !== 'number' || data.roundId !== msObj.roundId) {
+        // A dead round can never settle its pending jobs here, so make
+        // sure its spinner cannot linger behind the new board.
+        msObj.hideLoadingIfIdle();
+        return;
+      }
+      if (
+        typeof data.jobId === 'number' &&
+        Object.prototype.hasOwnProperty.call(msObj.pendingJobs, data.jobId)
+      ) {
+        delete msObj.pendingJobs[data.jobId];
+      }
       if (data.type === 'touch_adjacent' || data.type === 'get_adjacent') {
         msObj.grid = data.grid;
         msObj.redrawBoard();
@@ -411,7 +500,7 @@ jQuery(function ($) {
           console.log(data.obj);
         }
       }
-      $('.ajax-loading').addClass('invisible');
+      msObj.hideLoadingIfIdle();
     };
 
     // return memory representation for jQuery instance
@@ -530,26 +619,29 @@ jQuery(function ($) {
       timerElement.val(0);
       $('.msPause').show();
       msObj.resumeTimer();
-      /*msObj.timer = window.setInterval(function () {
-        let curr = parseInt(timerElement.val(), 10);
-        timerElement.val(curr + 1);
-      }, 1000);*/
     };
 
     this.stopTimer = function () {
       if (msObj.timer) {
         window.clearInterval(msObj.timer);
+        // Forget the handle so it can never be resumed twice, and so the
+        // pause button cannot re-arm a stopwatch that is already stopped.
+        msObj.timer = null;
       }
     };
 
     this.resumeTimer = function () {
+      // At most one stopwatch interval may run at any time; ignore
+      // duplicate resume requests instead of stacking intervals.
+      if (msObj.timer) {
+        return;
+      }
       $('.msPause').html('Pause');
       let timerElement = $('#timer');
-      console.log('resuming timer');
       msObj.timer = window.setInterval(function () {
         let curr = parseInt(timerElement.val(), 10);
         timerElement.val(curr + 1);
-      }, 1000);
+      }, msObj.timerIntervalMs);
     };
 
     this.resetDisplays = function () {
@@ -656,24 +748,27 @@ jQuery(function ($) {
         msObj.drawCell($(cell));
       });
 
-      if (msObj.worker) {
-        msObj.callWorker('calc_win', msObj.options.numMines);
-      } else {
-        if (!window.touchAdjacent) {
-          throw 'Could not load ' + msObj.options.pathToCellToucher;
-        }
+      // Both the worker and synchronous branch go through the same
+      // round-tagged request/reply validation path.
+      msObj.callWorker('calc_win', msObj.options.numMines);
+    };
 
-        let win = window.minesweeperCalculateWin(msObj.grid);
-        if (win) {
-          msObj.winGame();
-        }
-      }
+    // Duck-typed jQuery check so the logic also works when the instance
+    // comes from another realm (e.g. the Node test harness's VM sandbox).
+    this.isJQuery = function (value) {
+      return (
+        value instanceof jQuery ||
+        (value !== null &&
+          typeof value === 'object' &&
+          typeof value.attr === 'function' &&
+          typeof value.addClass === 'function')
+      );
     };
 
     this.drawCell = function (x, y) {
       let cell = null,
         gridobj;
-      if (x instanceof jQuery) {
+      if (msObj.isJQuery(x)) {
         cell = x;
         x = parseInt(cell.attr('data-x'), 10);
         y = parseInt(cell.attr('data-y'), 10);
@@ -809,5 +904,11 @@ jQuery(function ($) {
 
       return templates[template];
     };
+
+    // UMD-style export for local Node tests (no-op in the browser, where
+    // MineSweeper remains a global used by index.html).
+    if (typeof module === 'object' && module && module.exports) {
+      module.exports = MineSweeper;
+    }
   };
 });

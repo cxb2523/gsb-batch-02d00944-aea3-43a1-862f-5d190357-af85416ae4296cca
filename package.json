@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "author": "Michael Butler <michael@butlerpc.net>",
   "description": "A clone of the loveable old game on Windows that runs in the browser.",
+  "scripts": {
+    "test": "node test/state.test.js",
+    "lint": "jshint js/ && prettier --check ."
+  },
   "devDependencies": {
     "jshint": "^2.12.0",
     "prettier": "2.2.1"

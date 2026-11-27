@@ -122,49 +122,75 @@ function minesweeperCalculateWin(grid, mines) {
   return mines === closedCells;
 }
 
-if (this.document === undefined) {
-  this.onmessage = function (p) {
-    'use strict';
-    var data = JSON.parse(p.data),
-      grid = data.grid,
-      resp = {};
-    resp.type = data.type;
-    if (data.type === 'calc_win') {
-      resp.win = minesweeperCalculateWin(grid, data.mines);
-    } else {
-      var cell = grid[data.y][data.x];
-      if (data.type === 'touch_adjacent') {
-        // This takes 1-2 seconds
-        // After work is finished pass the grid state back to main
-        touchAdjacent(cell, grid);
-      } else if (data.type === 'get_adjacent') {
-        var squares = getAdjacentSquares(cell, grid);
-        var nrFlag = 0;
-        var i;
-        var sq;
-        for (i = 0; i < squares.length; i++) {
-          sq = squares[i];
-          if (sq.state === 'flagged') {
-            nrFlag++;
+/**
+ * Pure grid operations shared by the Web Worker message handler and the
+ * synchronous (no Worker) branch on the main thread. Keeping this free of
+ * Worker/global state means both execution paths apply exactly the same
+ * round/generation and pause constraints.
+ */
+function runMinesweeperJob(data) {
+  'use strict';
+  var grid = data.grid,
+    resp = {};
+  resp.type = data.type;
+  // Echo the round/job identity so the main thread can reject stale replies.
+  resp.roundId = data.roundId;
+  resp.jobId = data.jobId;
+  if (data.type === 'calc_win') {
+    resp.win = minesweeperCalculateWin(grid, data.mines);
+    return resp;
+  }
+  var cell = grid[data.y][data.x];
+  if (data.type === 'touch_adjacent') {
+    // This takes 1-2 seconds
+    // After work is finished pass the grid state back to main
+    touchAdjacent(cell, grid);
+  } else if (data.type === 'get_adjacent') {
+    var squares = getAdjacentSquares(cell, grid);
+    var nrFlag = 0;
+    var i;
+    var sq;
+    for (i = 0; i < squares.length; i++) {
+      sq = squares[i];
+      if (sq.state === 'flagged') {
+        nrFlag++;
+      }
+    }
+    if (nrFlag === parseInt(cell.number, 10)) {
+      for (i = 0; i < squares.length; i++) {
+        sq = squares[i];
+        if (sq.mine) {
+          if (sq.state !== 'flagged') {
+            resp.type = 'explode';
+            resp.cell = sq;
+            break;
           }
-        }
-        if (nrFlag === parseInt(cell.number, 10)) {
-          for (i = 0; i < squares.length; i++) {
-            sq = squares[i];
-            if (sq.mine) {
-              if (sq.state !== 'flagged') {
-                resp.type = 'explode';
-                resp.cell = sq;
-                break;
-              }
-            } else {
-              touchAdjacent(sq, grid);
-            }
-          }
+        } else {
+          touchAdjacent(sq, grid);
         }
       }
-      resp.grid = grid;
     }
-    postMessage(JSON.stringify(resp));
+  }
+  resp.grid = grid;
+  return resp;
+}
+
+if (this.document === undefined && typeof this.onmessage !== 'function') {
+  this.onmessage = function (p) {
+    'use strict';
+    var data = JSON.parse(p.data);
+    postMessage(JSON.stringify(runMinesweeperJob(data)));
+  };
+}
+
+// UMD-style export so the same functions back the synchronous branch and
+// can be exercised by local Node tests. In a browser Worker or page this
+// is a harmless no-op.
+if (typeof module === 'object' && module && module.exports) {
+  module.exports = {
+    getAdjacentSquares: getAdjacentSquares,
+    touchAdjacent: touchAdjacent,
+    minesweeperCalculateWin: minesweeperCalculateWin,
+    runMinesweeperJob: runMinesweeperJob,
   };
 }
