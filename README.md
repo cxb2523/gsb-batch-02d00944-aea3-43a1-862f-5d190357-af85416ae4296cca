@@ -41,7 +41,7 @@ Calibration pulses, flight/settings exports and Hieb's reference setup are under
 
 Twin miniguns fire from fixed mounts toward a provisional 30 m zero. Choose 30 / 50 / 100 m under **Zero** in the pause menu. Close impacts sit below the sight and apart; beyond the zero the streams cross and rise relative to the sight until drop takes over. Rounds inherit helicopter momentum. Every third round has an orange tracer, visible in either camera and rendering style. Tracers stop at surfaces; orange surface marks clear on reset. Bullet speed and rate are estimates, not measured WARDOGS values.
 
-Orange practice balloons sit above roofs, beside trees and downhill from the starting pad. One hit pops a balloon into fragments. Buildings and terrain block shots. **R** restores all targets.
+Orange practice balloons sit above roofs, beside trees and downhill from the starting pad. A balloon cracks on the first hit and repairs itself after about a second; a second hit inside that window destroys it and adds one to the score. Each round can settle a given balloon only once, and shots are swept along their whole step so fast rounds cannot skip a balloon. Buildings and terrain block shots. The instrument panel and the pause menu show the live score and the number of targets left. **R** clears damage timers, score and every destroyed balloon.
 
 ## Contribute
 
@@ -60,7 +60,8 @@ This runs syntax checks and the Node behavior tests. Tests cover flight dynamics
 - `dist/gamepad.js`: standard gamepad input, dead zones and saved input preferences.
 - `dist/world.js`, `dist/terrain.js`: mountains, obstacles, helicopter and cockpit geometry.
 - `dist/camera.js`, `dist/rendering.js`, `dist/palette.js`: chase/cockpit cameras, doodle postprocessing and unshaded aircraft overlay.
-- `dist/weapons.js`: twin fixed guns, ballistic rounds, visible-surface collision index and bounded orange impact marks.
+- `dist/weapons.js`: twin fixed guns, swept ballistic rounds, per-round target settlement, visible-surface collision index and bounded orange impact marks.
+- `dist/targets.js`: practice balloons with intact/damaged/destroyed states, damage window and score.
 - `dist/main.js`: HUD, pause menu, challenges and calibration.
 - `tests/`: Node tests; `reference/`: manually sampled public flight data and diagnostic fits.
 
