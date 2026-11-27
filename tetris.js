@@ -93,6 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let aiMoveInterval = null;
     let aiDropTimeout = null;
     let aiNextMoveTimeout = null;
+    let tournamentContinueTimeout = null;
     
     // Betting and tournament variables
     let bettingEnabled = false;
@@ -222,6 +223,10 @@ document.addEventListener('DOMContentLoaded', () => {
             clearTimeout(aiNextMoveTimeout);
             aiNextMoveTimeout = null;
         }
+        if (tournamentContinueTimeout) {
+            clearTimeout(tournamentContinueTimeout);
+            tournamentContinueTimeout = null;
+        }
     }
 
     function scheduleNextAiMove(delay = 500) {
@@ -231,7 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         aiNextMoveTimeout = setTimeout(() => {
             aiNextMoveTimeout = null;
-            if (aiVsAiMode && !gameOver && !playerTakingControl && currentPiece) {
+            if (aiVsAiMode && !gameOver && !isPaused && !playerTakingControl && currentPiece) {
                 executeAiMove();
             }
         }, delay);
@@ -548,8 +553,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (aiVsAiMode && tournamentMode) {
                 tournamentMatchCount++;
                 if (tournamentMatchCount < 5) {
-                    setTimeout(() => {
-                        startAiVsAiMode();
+                    // Tracked so exitAiVsAiMode / startGame can cancel it —
+                    // otherwise a pending timeout restarts the AI branch
+                    // after the player already left AI mode.
+                    tournamentContinueTimeout = setTimeout(() => {
+                        tournamentContinueTimeout = null;
+                        if (aiVsAiMode && tournamentMode && !playerTakingControl) {
+                            startAiVsAiMode();
+                        }
                     }, 2000);
                 } else {
                     let jackpot = 0;
@@ -646,7 +657,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // AI vs AI execution function
     function executeAiMove() {
-        if (!currentPiece || gameOver || !aiVsAiMode || playerTakingControl) return;
+        if (!currentPiece || gameOver || isPaused || !aiVsAiMode || playerTakingControl) return;
         if (aiMoveInterval || aiDropTimeout) return;
         
         // Update AI thinking display
@@ -674,7 +685,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Animate movement
         let movesMade = 0;
         aiMoveInterval = setInterval(() => {
-            if (!aiVsAiMode || playerTakingControl || !currentPiece || gameOver) {
+            if (!aiVsAiMode || playerTakingControl || !currentPiece || gameOver || isPaused) {
                 clearAiAutomationTimers();
                 return;
             }
@@ -685,7 +696,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // Drop the piece
                 aiDropTimeout = setTimeout(() => {
                     aiDropTimeout = null;
-                    if (aiVsAiMode && !playerTakingControl && currentPiece && !gameOver) {
+                    if (aiVsAiMode && !playerTakingControl && currentPiece && !gameOver && !isPaused) {
                         hardDrop();
                         // Switch AI player
                         currentAiPlayer = currentAiPlayer === 1 ? 2 : 1;
@@ -733,13 +744,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function togglePause() {
         if (gameOver || !currentPiece) return;
+
+        // 1) Sync state first...
         isPaused = !isPaused;
-        
+
         if (!replaySystem.isPlaying() && replaySystem.isRecording()) {
             replaySystem.recordEvent(isPaused ? 'pause' : 'resume');
         }
-        
+
+        if (isPaused) {
+            // ...then freeze every source of movement: the AI automation
+            // timers must not keep moving/dropping pieces while paused.
+            clearAiAutomationTimers();
+        }
+
+        // 2) ...then reschedule the loop (pause keeps the remaining drop
+        // interval; resume continues from it instead of a full interval).
         gameLoopManager.pause(isPaused);
+
+        if (!isPaused && aiVsAiMode && !playerTakingControl && !gameOver) {
+            // AI resumes the match after the player unpause.
+            scheduleNextAiMove(100);
+        }
     }
 
     function startAiVsAiMode() {
@@ -794,11 +820,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function exitAiVsAiMode() {
+        // Sync every piece of mode state first (including any pending
+        // tournament continuation), then stop the loop — so the main loop
+        // can never keep running on the AI branch after exit.
         clearAiAutomationTimers();
         aiVsAiMode = false;
         playerTakingControl = false;
         bettingEnabled = false;
-        
+        tournamentMode = false;
+        tournamentMatchCount = 0;
+        isPaused = false;
+
         uiController.toggleAiVsAiPanel(false);
         gameLoopManager.stop();
         gameOver = true;
@@ -810,16 +842,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function takeControl() {
+        // 1) Sync control state first...
         playerTakingControl = !playerTakingControl;
         uiController.updateTakeControlButton(playerTakingControl);
-        
+
         if (playerTakingControl) {
+            // 2) ...then stop every AI automation timer BEFORE the loop's
+            // auto-drop branch becomes active, so AI placement and player
+            // movement can never stack within the same frame...
             clearAiAutomationTimers();
+            // 3) ...and rebase the drop timer: the first auto-drop after
+            // takeover happens after one full interval at the current
+            // level, never immediately.
             gameLoopManager.resetDropCounter();
             uiController.updateAiThinking(1, 'Player in control!', null);
             uiController.updateAiThinking(2, 'Waiting...', null);
         } else {
-            if (currentPiece && !gameOver) {
+            // Releasing control: rebase the timer as well so no stale
+            // accumulated drop time leaks into the AI branch.
+            gameLoopManager.resetDropCounter();
+            if (currentPiece && !gameOver && !isPaused) {
                 scheduleNextAiMove(100);
             }
         }
@@ -1486,6 +1528,26 @@ document.addEventListener('DOMContentLoaded', () => {
         attachAction('vgp-rotate',   () => rotatePiece());
         attachAction('vgp-harddrop', () => hardDrop());
     })();
+
+    // Read-only state snapshot for diagnostics and the in-browser
+    // acceptance checks (tests/e2e-driver.js). Does not affect gameplay.
+    window.__tetrisDebug = {
+        getState: () => ({
+            score,
+            level,
+            lines,
+            gameOver,
+            isPaused,
+            aiVsAiMode,
+            playerTakingControl,
+            dropInterval,
+            dropCounter: gameLoopManager.getDropCounter(),
+            loopRunning: gameLoopManager.isRunning(),
+            hasPiece: !!currentPiece,
+            pieceX: currentPiece ? currentPiece.x : null,
+            pieceY: currentPiece ? currentPiece.y : null
+        })
+    };
 
     // Initialize
     initBettingUI();

@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>GameLoopManager unit tests</title></head>
+<body>
+<h1>GameLoopManager unit tests</h1>
+<pre id="results">RUNNING</pre>
+<script>
+// Headless Chrome does not produce continuous rAF frames under
+// --virtual-time-budget, so the test harness drives frames from timers.
+// The shim is installed BEFORE the module under test loads; the real
+// GameLoopManager code is exercised unchanged. In a real browser the
+// game uses native rAF — only the frame source differs here.
+window.requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 16);
+window.cancelAnimationFrame = id => clearTimeout(id);
+</script>
+<script type="module">
+import { GameLoopManager } from '../js/modules/core/GameLoopManager.js';
+
+const results = [];
+function check(name, cond, detail) {
+    results.push({ name, pass: !!cond, detail: detail || '' });
+}
+
+// ---- Track pending rAF handles to detect duplicate loops ----
+const pending = new Set();
+let maxPending = 0;
+const origRaf = window.requestAnimationFrame.bind(window);
+const origCaf = window.cancelAnimationFrame.bind(window);
+window.requestAnimationFrame = (cb) => {
+    const id = origRaf((t) => { pending.delete(id); cb(t); });
+    pending.add(id);
+    if (pending.size > maxPending) maxPending = pending.size;
+    return id;
+};
+window.cancelAnimationFrame = (id) => { pending.delete(id); origCaf(id); };
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Shared fake game state; each scenario flips these flags exactly the way
+// tetris.js does (state first, then loop reschedule).
+const flags = { ai: false, player: false, gameOver: false, paused: false };
+const drops = []; // timestamps of movePieceDown calls
+const mgr = GameLoopManager.create({
+    resetState: () => {},
+    isGameOver: () => flags.gameOver,
+    isPaused: () => flags.paused,
+    isAiVsAiMode: () => flags.ai,
+    isPlayerControl: () => flags.player,
+    getDropInterval: () => 200,
+    movePieceDown: () => drops.push(performance.now()),
+    draw: () => {},
+    onGameStart: () => {},
+    drawPauseOverlay: () => {}
+});
+
+async function scenarioA() {
+    // 正常路径: AI 对战中接管 → 不立即掉格，按当前间隔下落
+    flags.ai = true; flags.player = false; flags.paused = false; flags.gameOver = false;
+    drops.length = 0;
+    mgr.start(() => {}, () => {});
+    await sleep(600);
+    check('A1 AI 分支不自动下落', drops.length === 0, `drops=${drops.length}`);
+
+    // 接管: 先同步状态，再重置计时（与 takeControl 一致）
+    flags.player = true;
+    mgr.resetDropCounter();
+    const t0 = performance.now();
+    await sleep(90);
+    check('A2 接管后不立即掉格', drops.length === 0, `drops=${drops.length}`);
+    await sleep(300); // ~390ms 后应已掉 1 次（间隔 200ms）
+    const dt = drops.length ? drops[0] - t0 : -1;
+    check('A3 接管后按当前间隔下落', drops.length === 1 && dt > 140 && dt < 320, `dt=${dt.toFixed(1)}ms drops=${drops.length}`);
+    mgr.stop();
+    await sleep(50);
+}
+
+async function scenarioB() {
+    // 边界路径: 暂停超过一个下落间隔再恢复 → 从剩余间隔继续，不连掉多格
+    flags.ai = false; flags.player = false; flags.paused = false;
+    drops.length = 0;
+    mgr.start(() => {}, () => {});
+    await sleep(120); // 累积约 120ms / 200ms
+    const counterAtPause = mgr.getDropCounter();
+    flags.paused = true;
+    mgr.pause(true);
+    await sleep(1000); // 暂停远超一个间隔
+    check('B1 暂停期间不推进下落', drops.length === 0, `drops=${drops.length}`);
+    check('B2 暂停时循环已停止', !mgr.isRunning(), '');
+    check('B3 暂停期间计时未推进', mgr.getDropCounter() === counterAtPause,
+        `before=${counterAtPause} after=${mgr.getDropCounter()}`);
+
+    flags.paused = false;
+    mgr.pause(false);
+    const tr = performance.now();
+    await sleep(30);
+    check('B4 恢复后不立即掉格', drops.length === 0, `drops=${drops.length}`);
+    await sleep(180); // 剩余约 80ms → 应已掉恰好 1 次
+    const dt = drops.length ? drops[0] - tr : -1;
+    check('B5 恢复后从剩余间隔继续', drops.length === 1 && dt > 30 && dt < 170,
+        `dt=${dt.toFixed(1)}ms (counterAtPause=${counterAtPause.toFixed(0)})`);
+    await sleep(260); // 第二次掉落应在再过一个完整间隔后
+    check('B6 恢复后不连续掉多格', drops.length <= 2, `drops=${drops.length}`);
+    mgr.stop();
+    await sleep(50);
+}
+
+async function scenarioC() {
+    // 负向路径: 退出 AI 模式 → 主循环恢复自动下落
+    flags.ai = true; flags.player = false; flags.paused = false;
+    drops.length = 0;
+    mgr.start(() => {}, () => {});
+    await sleep(500);
+    check('C1 AI 模式跳过自动下落', drops.length === 0, `drops=${drops.length}`);
+    flags.ai = false; // 退出 AI 模式（状态先同步，循环下一帧即按普通分支）
+    await sleep(550);
+    check('C2 退出 AI 后自动下落恢复', drops.length >= 2, `drops=${drops.length}`);
+    mgr.stop();
+    await sleep(50);
+}
+
+async function scenarioD() {
+    // 并发路径: 快速连续切换接管与暂停 → 无双循环、无跳格
+    flags.ai = true; flags.player = false; flags.paused = false;
+    drops.length = 0;
+    mgr.start(() => {}, () => {});
+    // 同一宏任务内疯狂切换
+    for (let i = 0; i < 10; i++) {
+        flags.player = !flags.player; mgr.resetDropCounter();
+        flags.paused = !flags.paused; mgr.pause(flags.paused);
+    }
+    // 跨帧切换
+    for (let i = 0; i < 5; i++) {
+        await sleep(16);
+        flags.paused = !flags.paused; mgr.pause(flags.paused);
+        flags.player = !flags.player; mgr.resetDropCounter();
+    }
+    // 收敛到「玩家接管、未暂停」
+    flags.paused = false; mgr.pause(false);
+    flags.player = true; mgr.resetDropCounter();
+    drops.length = 0;
+    await sleep(700);
+    check('D1 任意时刻至多一个 rAF 句柄', maxPending <= 1, `maxPending=${maxPending}`);
+    check('D2 切换后循环正常运行', mgr.isRunning(), '');
+    const gaps = drops.slice(1).map((t, i) => t - drops[i]);
+    check('D3 无同帧叠加/跳格', drops.length >= 2 && gaps.every(g => g > 140),
+        `drops=${drops.length} gaps=${gaps.map(g => g.toFixed(0)).join(',')}`);
+    mgr.stop();
+}
+
+try {
+    await scenarioA();
+    await scenarioB();
+    await scenarioC();
+    await scenarioD();
+} catch (err) {
+    results.push({ name: 'EXCEPTION', pass: false, detail: String(err && err.stack || err) });
+}
+
+const passed = results.filter(r => r.pass).length;
+document.getElementById('results').textContent =
+    JSON.stringify({ passed, total: results.length, results }, null, 2);
+document.title = passed === results.length ? 'ALL PASS' : 'FAILED';
+</script>
+</body>
+</html>
