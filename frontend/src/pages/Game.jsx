@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Board } from "../components/game/Board";
@@ -36,6 +36,9 @@ export default function Game() {
 
   const [popupOpen, setPopupOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Latest committed elapsed time, so a finished round records the real
+  // duration (including time spent after an undo) instead of patching later.
+  const elapsedRef = useRef(0);
 
   const names =
     mode === "ai"
@@ -68,7 +71,7 @@ export default function Game() {
           result: "won",
           winner,
           winnerName: names?.[winner] || `Player ${winner}`,
-          elapsed: 0, // updated below via effect
+          elapsed: elapsedRef.current,
         },
         ...h.slice(0, 49),
       ]);
@@ -94,7 +97,7 @@ export default function Game() {
         result: "draw",
         winner: null,
         winnerName: null,
-        elapsed: 0,
+        elapsed: elapsedRef.current,
       },
       ...h.slice(0, 49),
     ]);
@@ -115,22 +118,31 @@ export default function Game() {
     onPlace: handlePlace,
   });
 
-  // Patch elapsed onto the latest history entry once game ends
+  // Track elapsed for the next history entry and make sure a finished round
+  // always owns the up-to-date popup. A fresh (playing) round closes it, so a
+  // previous result can never bleed into the next game.
   useEffect(() => {
-    if (game.status === "playing") return;
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const [first, ...rest] = h;
-      if (first.elapsed && first.elapsed > 0) return h;
-      return [{ ...first, elapsed: game.elapsed }, ...rest];
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    elapsedRef.current = game.elapsed;
+  }, [game.elapsed]);
+
+  useEffect(() => {
+    if (game.status === "playing") setPopupOpen(false);
   }, [game.status]);
 
-  const restart = () => {
+  const resetGame = game.reset;
+  const undoGame = game.undo;
+
+  const restart = useCallback(() => {
     setPopupOpen(false);
-    game.reset();
-  };
+    resetGame();
+  }, [resetGame]);
+
+  // The end-of-game popup owns the result, so undo stays inert while it is
+  // shown even if the hook still reports undoable history.
+  const undo = useCallback(() => {
+    if (popupOpen) return;
+    undoGame();
+  }, [undoGame, popupOpen]);
 
   const goHome = () => navigate("/");
 
@@ -230,11 +242,11 @@ export default function Game() {
                 modeLabel={modeLabel}
               />
               <Controls
-                onUndo={game.undo}
+                onUndo={undo}
                 onRestart={restart}
                 onHome={goHome}
                 onOpenSettings={() => setSettingsOpen(true)}
-                canUndo={game.canUndo}
+                canUndo={game.canUndo && !popupOpen}
               />
             </motion.div>
 
