@@ -172,6 +172,37 @@ test("draft survives a lost acknowledgment and only its scoped ID clears it", as
     assert.equal(tab.node("action-input").value, "");
 });
 
+test("a rejected action reuses its ID on retry and new text gets a fresh ID", async () => {
+    const tab = await joined();
+    const socket = tab.sockets[0];
+    tab.runtime.applyTurn(socket.url.split("/").at(-1), "Arxs");
+    socket.receive("auth_ok", { name: "Arxs", reconnect_token: "private-token",
+        state: "ACTIVE_TURN", session_id: "session-a", round_number: 1,
+        active_player_id: socket.url.split("/").at(-1), player_order: [], players: [] });
+    tab.node("action-input").value = "Open the door";
+    tab.node("input-pane").listeners.submit({ preventDefault() {} });
+    const first = socket.sent.at(-1).data;
+    assert.equal(typeof first.action_id, "string");
+    // A presence-change rejection leaves the pending draft intact and re-enables
+    // input; resubmitting the same text must reuse the same ID so the server can
+    // recognize the retry instead of treating it as a second action.
+    socket.receive("error", { msg: "Party presence changed; please submit your action again." });
+    tab.runtime.applyTurn(socket.url.split("/").at(-1), "Arxs");
+    tab.node("input-pane").listeners.submit({ preventDefault() {} });
+    assert.equal(socket.sent.at(-1).data.action_id, first.action_id);
+    assert.equal(socket.sent.at(-1).data.action, "Open the door");
+    // Editing the draft produces a different action and therefore a new ID.
+    socket.receive("error", { msg: "Party presence changed; please submit your action again." });
+    tab.runtime.applyTurn(socket.url.split("/").at(-1), "Arxs");
+    tab.node("action-input").value = "Climb the wall";
+    tab.node("input-pane").listeners.submit({ preventDefault() {} });
+    assert.notEqual(socket.sent.at(-1).data.action_id, first.action_id);
+    // Each distinct accepted action clears the draft only when its own ID returns.
+    socket.receive("action_accepted", socket.sent.at(-1).data);
+    assert.equal(tab.node("action-input").value, "");
+    assert.equal(tab.session.pendingAction, null);
+});
+
 test("ordered replay renders missed outcomes and public dice once despite live duplicates", async () => {
     const tab = await joined();
     const shown = [];

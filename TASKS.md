@@ -64,10 +64,9 @@ workflow. The no-tests statement above records the historical review, not a curr
   - Exact guidance fragments and English number patterns miss short/paraphrased/multilingual secrets and can collide with valid public rolls. Preserve unannounced surprises during play and add a measured output-disclosure corpus.
   - Acceptance: Cover short secrets, paraphrases and equal public/private values; record false positives/negatives and never claim model/regex checks guarantee secrecy.
 
-- [ ] **P2 - Retain action drafts until server acceptance (R08)** - static/js/app.js:action submit handler; logic/engine.py:\_submit_action.
-  - The input clears on send, before validation/acceptance. Keep pending text until echo/snapshot acknowledgment and add session/round-scoped idempotency if resending.
-  - Product follow-up (S05): show accepted versus pending status and retain drafts through budget rejection or connection loss without allowing a forgotten saved identity to claim a character by public name alone.
-  - Acceptance: Budget rejection and lost connection preserve text; retries cannot duplicate an accepted action or replay it next round.
+- [x] ~~**P2 - Retain action drafts until server acceptance (R08)**~~ (2026-11-28) - static/js/app.js:action submit handler; logic/engine.py:\_submit_action.
+  - The draft already survives send/rejection; action IDs are now session-scoped and stored for the whole session, a resend acknowledges the first acceptance without re-buffering, and reuse for other text/round/session is rejected.
+  - Remaining product follow-up (S05): a visible accepted-versus-pending status and a "forget this saved identity" action remain open.
 
 - [ ] **P2 - Stop duplicate-tab takeover loops and reset session UI (R09)** - api/server.py; static/js/app.js:connectSocket, applySnapshot.
   - All closes reconnect and backoff resets before auth. Distinguish replacement/auth failure/transient disconnect, require explicit reclaim after replacement, and add session identity to reset log/round/control state.

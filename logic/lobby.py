@@ -342,7 +342,10 @@ class LobbyMixin:
             "accepted_actions": [
                 value
                 for (owner, _), value in self.accepted_actions.items()
-                if owner == player.client_id
+                # Only the current and just-settled round matter for clearing a
+                # pending draft; older, permanently retained records would bloat
+                # every reconnect snapshot.
+                if owner == player.client_id and value["round_number"] >= self.round_counter
             ],
             "reconnect_token": player.reconnect_token,
             "round_paused": self.round_paused,

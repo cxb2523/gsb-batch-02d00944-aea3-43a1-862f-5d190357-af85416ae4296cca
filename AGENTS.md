@@ -80,6 +80,12 @@ to change the product. Record proposed fixes in TASKS.md.
   retained in browser sessionStorage. The ID/token pair is also saved per name in localStorage
   for recovery after re-entering name/password at the same origin; passwords/digests are not stored
   there. Pending sockets cannot subscribe, replace a player or act.
+- Actions may carry a client-generated `action_id` with `session_id` and `round_number`.
+  Acceptance records live for the whole session: resending the identical ID returns its original
+  `action_accepted` without re-buffering, while reuse for other text, a different round or a
+  different session is rejected. Per-client submission locks serialize a player's attempts across
+  preflight, ids are never pruned, and disconnect-injected idle text carries no ID, so a settled
+  round cannot be revived by an old ID.
 - Server envelope: type plus object payload. Types: state_update, chat_echo, turn_directive,
   error, system_msg, auth_ok, scenario_ready, round_start, action_echo, player_roster,
   dm_thinking, game_ended, token_usage, journal_page, action_accepted.
@@ -92,7 +98,8 @@ to change the product. Record proposed fixes in TASKS.md.
   inclusive and succeed at roll <= chance_percent, giving exact 0% and 100% boundaries.
   Do not silently change either probability distribution.
 - Disconnected players get idle actions when progression is possible; departure/return annotations
-  inform the LLM, and persistently absent players are omitted from later outcomes.
+  inform the LLM, and persistently absent players are omitted from later outcomes. Idle injection
+  fills only an empty turn slot (`setdefault`), so it never overwrites an accepted action.
 - `logic/transcript.py` writes escaped HTML under .logged_games/YYYY-MM-DD-title[-suffix].html,
   not TXT. Appends are thread-offloaded; directory creation at construction is synchronous.
   Original scenario prompt and Opening scenario are separate sections; private guidance and hidden

@@ -79,7 +79,15 @@ class GameEngine(LobbyMixin):
         self.session_id = str(uuid4())
         self.journal = PublicJournal(self.session_id)
         self.latest_round: dict[str, object] | None = None
+        # Accepted action IDs live for the whole session: a reconnect can replay the
+        # exact acknowledgment of its current round, while a record from a settled
+        # round remains visible long enough to reject reuse instead of reviving the
+        # old action in a later round.
         self.accepted_actions: dict[tuple[str, str], dict[str, object]] = {}
+        # Serialize one client's action attempts (including preflight) so a resent
+        # ID either observes the committed record or waits for the first copy,
+        # instead of racing a second copy into the turn buffer.
+        self._submission_locks: dict[str, asyncio.Lock] = {}
         self.pending_delivery: deque[ServerEvent] = deque()
         self.publication_lock = asyncio.Lock()
         self._published_cursor = 0
@@ -315,7 +323,9 @@ class GameEngine(LobbyMixin):
                 if self.state is GameState.ACTIVE_TURN:
                     if self.active_player_id == client_id:
                         if any(p.is_connected for p in self.players.values()):
-                            self.round_buffer[client_id] = IDLE_ACTION
+                            # Idle injection never overwrites an already accepted
+                            # action; one player keeps exactly one turn slot.
+                            self.round_buffer.setdefault(client_id, IDLE_ACTION)
                             self.turn_queue.rotate(-1)
                         else:
                             self.active_player_id = None
@@ -342,84 +352,128 @@ class GameEngine(LobbyMixin):
         if client_id != self.active_player_id:
             raise ValueError("It is not your turn.")
 
+    def _submission_lock(self, client_id: str) -> asyncio.Lock:
+        """Return the per-client lock that serializes that player's action attempts."""
+        lock = self._submission_locks.get(client_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._submission_locks[client_id] = lock
+        return lock
+
+    def _accepted_action_locked(self, client_id: str, action_id: str) -> dict[str, object] | None:
+        """Return the session's acceptance record for one client action ID."""
+        return self.accepted_actions.get((client_id, action_id))
+
+    async def _acknowledge_action(self, client_id: str, record: dict[str, object]) -> None:
+        """Return the original acceptance of an action without buffering it again."""
+        await self.sender.send_personal(
+            client_id, ServerEvent(type="action_accepted", payload=dict(record))
+        )
+
     async def _submit_action(self, client_id: str, data: dict[str, object]) -> None:
-        """Validate and buffer a player action, launching a round when complete."""
+        """Validate and buffer a player action, launching a round when complete.
+
+        A client-generated ``action_id`` makes retries idempotent. The acceptance
+        record is kept for the whole session: resending the identical action (even
+        after its round resolved) returns the stored acknowledgment, while reusing
+        the ID for different text or a different round is rejected. Accepted IDs are
+        never re-buffered, so a settled round cannot be revived by an old ID, and
+        disconnect-injected idle text is stored without an ID.
+        """
         action = clean_text(data.get("action"), "action", 4_000)
         action_id = data.get("action_id")
-        if action_id is not None:
-            if data.get("session_id") != self.session_id:
-                raise ValueError("This action belongs to another session.")
-            previous = self.accepted_actions.get((client_id, action_id))
-            if previous is not None:
-                if previous["action"] != action or previous["round_number"] != data.get(
-                    "round_number"
-                ):
-                    raise ValueError("An action ID cannot be reused for a different action.")
-                await self.sender.send_personal(
-                    client_id, ServerEvent(type="action_accepted", payload=previous)
-                )
-                return
-            if data.get("round_number") != self.round_counter + 1:
-                raise ValueError("This action belongs to another round.")
-        async with self.lock:
-            if not CURRENT_OWNER.get()():
-                return
-            self._action_allowed(client_id)
-            epoch = self.generation
-            candidate = dict(self.round_buffer)
-            candidate[client_id] = action
-            participants = self._participants_locked()
-            named = self._round_actions(candidate, participants)
-            current_state = self.current_scenario_state or ""
-        try:
-            await self.resolver.preflight_round(named, current_state)
-        except LLMResolutionError as exc:
-            raise ValueError(str(exc)) from exc
-        async with self.effects_lock:
+        if action_id is not None and (
+            not isinstance(action_id, str) or not 1 <= len(action_id) <= 64
+        ):
+            raise ValueError("'action_id' must be a string of 1-64 characters.")
+        requested_round = data.get("round_number")
+        requested_session = data.get("session_id")
+        # One client's attempts are serialized so a network retry either observes
+        # the committed record or follows the rejected first attempt; it can never
+        # race a second copy of the same action into the buffer.
+        async with self._submission_lock(client_id):
+            if action_id is not None:
+                previous = self._accepted_action_locked(client_id, action_id)
+                if previous is not None:
+                    # A settled or pending record is final for this ID. Resending
+                    # the same action returns its original acknowledgment; any
+                    # other text, round or session is a conflicting reuse.
+                    if previous["action"] != action:
+                        raise ValueError("An action ID cannot be reused for a different action.")
+                    if requested_round is not None and previous["round_number"] != requested_round:
+                        raise ValueError("An action ID cannot be reused in another round.")
+                    if (
+                        requested_session is not None
+                        and requested_session != previous["session_id"]
+                    ):
+                        raise ValueError("This action belongs to another session.")
+                    await self._acknowledge_action(client_id, previous)
+                    return
+                if requested_session != self.session_id:
+                    raise ValueError("This action belongs to another session.")
+                if requested_round is not None and requested_round != self.round_counter + 1:
+                    raise ValueError("This action belongs to another round.")
             async with self.lock:
-                if not CURRENT_OWNER.get()() or epoch != self.generation:
+                if not CURRENT_OWNER.get()():
                     return
                 self._action_allowed(client_id)
-                if participants != self._participants_locked():
-                    raise ValueError("Party presence changed; please submit your action again.")
-                player = self.players[client_id]
-                self.round_buffer[client_id] = action
-                if action_id is not None:
-                    self.accepted_actions[(client_id, action_id)] = {
-                        "session_id": self.session_id,
-                        "action_id": action_id,
-                        "round_number": self.round_counter + 1,
-                        "action": action,
-                    }
-                action_event = ServerEvent(
-                    type="action_echo",
-                    payload={
-                        "round_number": self.round_counter + 1,
-                        "player_name": player.name,
-                        "player_color_index": player.join_index,
-                        "action": action,
-                        "action_id": action_id,
-                    },
-                )
-                self.turn_queue.rotate(-1)
-                directive = self._next_turn_locked()
-                actions = self._take_complete_round_locked()
-                if actions is not None:
-                    self._launch_round_locked(actions)
+                epoch = self.generation
+                round_number = self.round_counter + 1
+                candidate = dict(self.round_buffer)
+                candidate[client_id] = action
+                participants = self._participants_locked()
+                named = self._round_actions(candidate, participants)
+                current_state = self.current_scenario_state or ""
+            try:
+                await self.resolver.preflight_round(named, current_state)
+            except LLMResolutionError as exc:
+                raise ValueError(str(exc)) from exc
+            async with self.effects_lock:
+                async with self.lock:
+                    if not CURRENT_OWNER.get()() or epoch != self.generation:
+                        return
+                    self._action_allowed(client_id)
+                    if participants != self._participants_locked():
+                        raise ValueError("Party presence changed; please submit your action again.")
+                    if action_id is not None and round_number != self.round_counter + 1:
+                        raise ValueError("This action belongs to another round.")
+                    player = self.players[client_id]
+                    record = None
+                    if action_id is not None:
+                        record = {
+                            "session_id": self.session_id,
+                            "action_id": action_id,
+                            "round_number": round_number,
+                            "action": action,
+                        }
+                        self.accepted_actions[(client_id, action_id)] = record
+                    # A player's buffered action is their only turn slot; the turn
+                    # queue never grows a duplicate, so retries cannot occupy two.
+                    self.round_buffer[client_id] = action
+                    action_event = ServerEvent(
+                        type="action_echo",
+                        payload={
+                            "round_number": round_number,
+                            "player_name": player.name,
+                            "player_color_index": player.join_index,
+                            "action": action,
+                            "action_id": action_id,
+                        },
+                    )
+                    self.turn_queue.rotate(-1)
+                    directive = self._next_turn_locked()
+                    actions = self._take_complete_round_locked()
+                    if actions is not None:
+                        self._launch_round_locked(actions)
             LOGGER.info(
-                "Player action accepted round=%d player=%r",
-                action_event.payload["round_number"],
+                "Player action accepted round=%d player=%r id=%s",
+                round_number,
                 action_event.payload["player_name"],
+                action_id is not None,
             )
             await self._broadcast(action_event)
-            if action_id is not None:
-                await self.sender.send_personal(
-                    client_id,
-                    ServerEvent(
-                        type="action_accepted",
-                        payload=self.accepted_actions[(client_id, action_id)],
-                    ),
-                )
+            if record is not None:
+                await self._acknowledge_action(client_id, record)
             if directive is not None:
                 await self._broadcast(directive)
 
@@ -616,11 +670,9 @@ class GameEngine(LobbyMixin):
                 self.resolver.commit_resolution(prepared)
                 self.round_counter += 1
                 number = self.round_counter
-                self.accepted_actions = {
-                    key: value
-                    for key, value in self.accepted_actions.items()
-                    if value["round_number"] >= number - 1
-                }
+                # Acceptance records are never pruned by round: an ID that already
+                # settled a round must stay recognizable, otherwise resending it
+                # would look like a fresh action in a later round.
                 for item, participant in participants.items():
                     player = self.players[item]
                     if player.connection_version == participant.connection_version:

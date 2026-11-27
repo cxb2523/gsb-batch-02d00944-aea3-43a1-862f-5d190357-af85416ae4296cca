@@ -316,6 +316,9 @@ elements.actionForm.addEventListener("submit", (event) => {
     const action = elements.actionInput.value.trim();
     if (action && !elements.actionInput.disabled) {
         const previous = clientSession.pendingAction;
+        // Reuse the pending ID for the same text/session/round so a resend after a
+        // lost acknowledgment is recognized as the same action. Any new text gets
+        // a fresh ID and supersedes the unsent draft.
         clientSession.pendingAction = previous && previous.action === action &&
             previous.session_id === clientSession.sessionId && previous.round_number === clientSession.roundNumber
             ? previous : { action, action_id: createClientId(), session_id: clientSession.sessionId,
