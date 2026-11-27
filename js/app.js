@@ -1227,21 +1227,22 @@
       this.inputQueue = [];
       this.score = 0;
       this.applesEaten = 0;
-      this.combo = 1;
       this.highestComboInRun = 1;
-      this.activeBuff = null;
       this.elapsedSeconds = 0;
-      this.rapidStreakCount = 0;
       this.portalsUsedInRun = 0;
       this.closeCallsInRun = 0;
       this.hasActiveSessionProgress = false;
-      this.clearAllTimers();
+      // Unified teardown: clears combo / bonus food / buff timers, their
+      // remaining-time snapshots, their session state and their UI.
+      this.clearTimedSessionState();
+      if (this.dom.pauseOverlay) {
+        this.dom.pauseOverlay.style.display = 'none';
+      }
       this.updateDynamicTick();
       this.spawnInitialFood();
       this.updateScoreDisplays();
       this.updateSessionStats();
       this.updateTimeDisplay();
-      this.hideBuffBanner();
       this.render();
     }
 
@@ -1270,6 +1271,21 @@
       this.remainingComboTime = 0;
       this.remainingBonusTime = 0;
       this.remainingBuffTime = 0;
+    }
+
+    // Unified cleanup path for every session reset (restart, game over,
+    // settings-triggered fairness reset): stops every pause-sensitive timer
+    // AND wipes the linked combo / bonus food / buff state and UI so no
+    // stale countdown, banner or progress bar can leak into the next run.
+    clearTimedSessionState() {
+      this.clearAllTimers();
+      this.combo = 1;
+      this.comboExpiresAt = 0;
+      this.rapidStreakCount = 0;
+      this.activeBuff = null;
+      this.bonusFood = null;
+      this.hideBuffBanner();
+      this.updateComboUI();
     }
 
     isMobileLandscape() {
@@ -1494,6 +1510,7 @@
       if (this.remainingBonusTime > 0 && this.bonusFood) {
         this.bonusFood.expiresAt = Date.now() + this.remainingBonusTime;
         this.bonusTimerId = setTimeout(() => {
+          this.bonusTimerId = null;
           this.bonusFood = null;
           this.render();
         }, this.remainingBonusTime);
@@ -1528,7 +1545,7 @@
 
     gameOver(causeMessage = 'You collided!') {
       this.state = STATES.GAMEOVER;
-      this.clearAllTimers();
+      this.clearTimedSessionState();
       this.hasActiveSessionProgress = false;
       SoundFX.gameOver();
 
@@ -1753,6 +1770,7 @@
 
       if (this.bonusTimerId) clearTimeout(this.bonusTimerId);
       this.bonusTimerId = setTimeout(() => {
+        this.bonusTimerId = null;
         this.bonusFood = null;
         this.render();
       }, 8000);
@@ -1822,7 +1840,10 @@
       }
 
       this.bonusFood = null;
-      if (this.bonusTimerId) clearTimeout(this.bonusTimerId);
+      if (this.bonusTimerId) {
+        clearTimeout(this.bonusTimerId);
+        this.bonusTimerId = null;
+      }
       this.updateScoreDisplays();
     }
 
@@ -1852,6 +1873,8 @@
         const remaining = this.comboExpiresAt - Date.now();
         if (remaining <= 0) {
           clearInterval(this.comboTimerId);
+          this.comboTimerId = null;
+          this.comboExpiresAt = 0;
           this.combo = 1;
           this.rapidStreakCount = 0;
           this.updateComboUI();
@@ -2934,10 +2957,11 @@
 
       const hasActiveRun = (this.score > 0 || this.applesEaten > 0 || this.hasActiveSessionProgress);
       if (gameplaySettingsChanged && hasActiveRun) {
-        this.resetGameData();
+        // Full session teardown + back to menu: clears paused combo / bonus
+        // food / buff state and their timers so nothing leaks into the new run.
+        this.showStartModal();
         Toast.show('Settings updated: Active session reset for fairness.', 'fa-solid fa-arrows-rotate');
         this.initialSettingsSnapshot = null;
-        ModalManager.open(ModalManager.startModal);
       } else {
         Toast.show('Settings saved successfully.', 'fa-solid fa-check');
         this.initialSettingsSnapshot = null;
