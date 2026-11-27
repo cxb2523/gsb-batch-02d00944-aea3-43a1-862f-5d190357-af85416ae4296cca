@@ -208,7 +208,7 @@ export function updateWaterHeightMap(waterSurface, terrain, cameraPosition, span
 		Math.abs(cameraPosition.x - waterSurface.heightMapCenterX) < moveThreshold &&
 		Math.abs(cameraPosition.z - waterSurface.heightMapCenterZ) < moveThreshold
 	) {
-		return;
+		return false;
 	}
 
 	const snappedX = Math.round(cameraPosition.x / step) * step;
@@ -239,6 +239,7 @@ export function updateWaterHeightMap(waterSurface, terrain, cameraPosition, span
 	uniforms.uHeightMapCenter.value.set(snappedX, snappedZ);
 	uniforms.uHeightMapSpan.value = span;
 	uniforms.uHeightMapMax.value = maxH;
+	return true;
 }
 
 export function createWaterTileMesh(tileX, tileZ, tileSize, waterSurface) {

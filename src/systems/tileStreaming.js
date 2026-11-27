@@ -12,6 +12,8 @@ export function createTileStreamingController(terrain, scene, settings) {
 	const state = {
 		needsTerrainRefresh: true,
 		needsPropsRefresh: false,
+		needsWaterRefresh: true,
+		waterVisible: false,
 		atmosphereState: null,
 		lightingState: null,
 		waterSurface: null,
@@ -20,6 +22,10 @@ export function createTileStreamingController(terrain, scene, settings) {
 
 	function markDirty() {
 		state.needsTerrainRefresh = true;
+		// Terrain parameters (seed/scale/heights/octaves/type/color) changed:
+		// the road network is rebuilt by ProceduralTerrain.setOptions and the
+		// water heightmap must be resampled from the new terrain exactly once.
+		state.needsWaterRefresh = true;
 	}
 
 	function markPropsDirty() {
@@ -27,7 +33,6 @@ export function createTileStreamingController(terrain, scene, settings) {
 	}
 
 	function update(cameraPosition) {
-		const terrainRefreshed = state.needsTerrainRefresh;
 		if (state.needsTerrainRefresh) {
 			refreshTiles(tiles, terrain);
 			clearAllProps(scene, tileProps);
@@ -89,7 +94,7 @@ export function createTileStreamingController(terrain, scene, settings) {
 			state.atmosphereState,
 			[propsResources.material, propsResources.roadMaterial, propsResources.bridgeMaterial]
 		);
-		syncWaterSurface(scene, terrain, settings, cameraPosition, getTimeSeconds(), fogState, state, terrainRefreshed);
+		syncWaterSurface(scene, terrain, settings, cameraPosition, getTimeSeconds(), fogState, state);
 	}
 
 	function setAtmosphere(nextAtmosphereState) {
@@ -267,15 +272,20 @@ function disposeTile(scene, tile) {
 	tile.geometry.dispose();
 }
 
-function syncWaterSurface(scene, terrain, settings, cameraPosition, timeSeconds, fogState, state, forceHeightMap = false) {
+function syncWaterSurface(scene, terrain, settings, cameraPosition, timeSeconds, fogState, state) {
 	if (!settings.waterEnabled) {
 		if (state.waterMesh) {
 			state.waterMesh.visible = false;
 		}
+		state.waterVisible = false;
+		// Keep needsWaterRefresh set: the heightmap stays stale while water is
+		// hidden, and must be rebuilt from the current terrain once re-enabled.
 		return;
 	}
 
 	const requiredSpan = terrain.tileSize * (settings.renderDistance * 2 + 4);
+	let forceHeightMap = state.needsWaterRefresh;
+
 	if (!state.waterSurface || state.waterSurface.tileSize !== requiredSpan) {
 		if (state.waterMesh) {
 			scene.remove(state.waterMesh);
@@ -292,13 +302,29 @@ function syncWaterSurface(scene, terrain, settings, cameraPosition, timeSeconds,
 		forceHeightMap = true;
 	}
 
+	// A hidden->visible transition also needs a forced refresh so that any
+	// terrain change made while water was off (or a resize) is picked up.
+	if (!state.waterVisible) {
+		forceHeightMap = true;
+	}
+
+	state.waterVisible = true;
 	state.waterMesh.visible = true;
 	const waterSnapX = Math.round(cameraPosition.x / terrain.tileSize) * terrain.tileSize;
 	const waterSnapZ = Math.round(cameraPosition.z / terrain.tileSize) * terrain.tileSize;
 	state.waterMesh.position.set(waterSnapX, 0, waterSnapZ);
 
 	const heightMapSpan = terrain.tileSize * (settings.renderDistance * 2 + 2);
-	updateWaterHeightMap(state.waterSurface, terrain, cameraPosition, heightMapSpan, forceHeightMap);
+	const heightMapRebuilt = updateWaterHeightMap(
+		state.waterSurface,
+		terrain,
+		cameraPosition,
+		heightMapSpan,
+		forceHeightMap
+	);
+	if (heightMapRebuilt) {
+		state.needsWaterRefresh = false;
+	}
 
 	updateWaterSurface(
 		state.waterSurface,
