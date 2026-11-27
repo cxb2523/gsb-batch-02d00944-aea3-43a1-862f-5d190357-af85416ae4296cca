@@ -6,6 +6,7 @@ import { useEffect, useMemo } from 'react'
 import { HalfFloatType } from 'three'
 import { useWindowSize } from '@/hooks'
 import { useDitheringEffect } from './effects/dithering'
+import { notifyMatrixFrame } from './effects/dithering/matrix-lifecycle'
 
 export function PostProcessing() {
   const gl = useThree((state) => state.gl)
@@ -54,6 +55,11 @@ export function PostProcessing() {
 
   useFrame((_, deltaTime) => {
     composer.render(deltaTime)
+
+    // The frame now on the canvas reflects the current matrix uniform state
+    // (newly built textures are uploaded during this render). Capture actions
+    // waiting on a mode switch may proceed.
+    notifyMatrixFrame()
   }, 1)
 
   return null

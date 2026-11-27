@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useStore } from '@/lib/store'
 import { Image } from '../image'
 import { Model } from '../model'
+import { waitForMatrixReady } from '../postprocessing/effects/dithering/matrix-lifecycle'
 import type { MediaHandle } from '../textured-plane'
 import { Video } from '../video'
 
@@ -40,7 +41,11 @@ export function Content() {
   const recorderRef = useRef<MediaRecorder | null>(null)
 
   useEffect(() => {
-    const exportImage = () => {
+    const exportImage = async () => {
+      // Do not capture while a mode switch has not been rendered yet: the
+      // matrix uniform could still point at a stale / released texture.
+      await waitForMatrixReady()
+
       const previous = { width: size.width, height: size.height }
       const width = assetRef.current?.size.width || previous.width
       const height = assetRef.current?.size.height || previous.height
@@ -58,7 +63,11 @@ export function Content() {
       }, 100)
     }
 
-    const startRecording = () => {
+    const startRecording = async () => {
+      // The first recorded frame must carry the current matrix: wait out any
+      // in-flight mode switch before opening the capture stream.
+      await waitForMatrixReady()
+
       const stream = gl.domElement.captureStream(60)
       const recorder = new MediaRecorder(stream, {
         mimeType: 'video/webm;codecs=vp8',

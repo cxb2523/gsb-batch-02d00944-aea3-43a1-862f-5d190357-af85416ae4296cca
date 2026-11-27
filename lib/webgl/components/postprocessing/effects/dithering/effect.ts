@@ -18,6 +18,11 @@ const fragmentShader = /* glsl */ `
     uniform float uGranularity;
     uniform vec4 d;
 
+    // Deterministic per-pixel pseudo-random in [0, 1) used by RANDOM mode.
+    float rand(vec2 co) {
+      return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
+    }
+
     float indexValue() {
       vec2 coords = mod(gl_FragCoord.xy / uGranularity, uMatrixTextureSize) / uMatrixTextureSize;
       return texture2D(uMatrixTexture, coords).r;
@@ -99,12 +104,23 @@ export class DitheringEffect extends Effect {
     this.uniforms.get('uMatrixTexture')!.value = value
   }
 
+  /** Currently bound matrix texture, or null when unbound (e.g. RANDOM). */
+  get matrixTexture(): Texture | null {
+    return (
+      (this.uniforms.get('uMatrixTexture')!.value as Texture | null) ?? null
+    )
+  }
+
   set matrixTextureSize(value: Vector2) {
     ;(this.uniforms.get('uMatrixTextureSize')!.value as Vector2).copy(value)
   }
 
   set random(value: boolean) {
     this.uniforms.get('uRandom')!.value = Boolean(value)
+  }
+
+  get random(): boolean {
+    return Boolean(this.uniforms.get('uRandom')!.value)
   }
 
   set color(value: Color) {
