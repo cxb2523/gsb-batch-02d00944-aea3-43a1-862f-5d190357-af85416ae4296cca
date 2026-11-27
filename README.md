@@ -129,6 +129,37 @@ The visualizer only gets updated while the player is playing, which allows a sin
 ### Events
 The player supports listening to different kinds of events using the `player.addEventListener()` method. See the [API reference](https://github.com/cifkao/html-midi-player/blob/master/doc/midi-player.md#events) for the available event types.
 
+### Loading and playback lifecycle
+Changing `src`, `noteSequence` or `soundFont` interrupts whatever was loading or playing before. Only the most recent change is applied:
+
+- Each content change gets a new version. Results of any older, still-pending MIDI fetch are discarded, so a slow response can never overwrite newer content, update the duration / seek bar, leave the loading state or dispatch a `load` event.
+- Changing `sound-font` rebuilds the player but keeps the current content (and the playback position if it was already loaded). Samples loaded by a replaced SoundFont player are ignored when they finish late.
+- Only one `load` event is dispatched per successful load.
+- Bound visualizers are refreshed as soon as new content is loaded, so they do not keep showing the previous song. Stale `redraw` / `clearActiveNotes` calls from a released player are ignored.
+- Calling `stop()` (or changing content) while a SoundFont is still loading samples cancels the pending start instead of letting playback begin later.
+- Detaching an element releases its player / visualizer instance and event listeners; reattaching rebuilds it from the retained content.
+
+## Development and testing
+Build the bundle with `npm run build`. The lifecycle behaviour above is covered by a deterministic, offline test suite:
+
+```sh
+npm test          # builds, then runs test/lifecycle.test.mjs (jsdom + fake audio)
+```
+
+The tests replace Magenta's player and visualizer classes with controllable fakes, so MIDI fetches and SoundFont sample loads resolve exactly when the test says. They cover:
+
+1. rapidly switching `src` (including a synchronous burst) while requests are in flight;
+2. changing `sound-font` while content is loading, and while an old sample load is still pending;
+3. a player bound to a visualizer that switches songs, plus stale callbacks from the released player.
+
+To inspect the behaviour by hand in a real browser, run:
+
+```sh
+npm run test:demo  # serves http://localhost:8080/test/demo.html
+```
+
+The demo page has buttons for each race and prints the final observable state (duration, content size, loading/error/ready state) plus an event log. Add `?autorun=1` to the URL to run all three scenarios automatically. The demo-specific endpoints under `/demo/` add artificial delays to MIDI responses and generate a small offline SoundFont, so the races are easy to trigger without a network connection.
+
 ## FAQ
 Here are some frequently asked questions about `html-midi-player`. Make sure to also check [discussions](https://github.com/cifkao/html-midi-player/discussions) and [issues](https://github.com/cifkao/html-midi-player/issues?q=is%3Aissue) to see if your question is answered there.
 

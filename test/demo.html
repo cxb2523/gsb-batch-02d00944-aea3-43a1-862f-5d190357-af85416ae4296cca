@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>MIDI player lifecycle demo</title>
+
+    <!-- Magenta core (pulls in Tone.js and tfjs), then the built bundle. -->
+    <script src="/node_modules/@tensorflow/tfjs/dist/tf.min.js"></script>
+    <script src="/node_modules/tone/build/Tone.js"></script>
+    <script src="/node_modules/@magenta/music/es6/core.js"></script>
+    <script src="/dist/midi-player.js"></script>
+
+    <style>
+      body { font-family: sans-serif; margin: 1.5em; max-width: 980px; }
+      h1 { font-size: 1.3em; }
+      section { border: 1px solid #ddd; border-radius: 8px; padding: 1em; margin-bottom: 1em; }
+      section h2 { font-size: 1em; margin-top: 0; }
+      button { margin: 0.15em 0.3em 0.15em 0; padding: 0.35em 0.7em; }
+      .row { display: flex; flex-wrap: wrap; gap: 1em; align-items: flex-start; }
+      .status { font-family: monospace; font-size: 12px; margin-top: 0.5em; white-space: pre-wrap; }
+      .log { font-family: monospace; font-size: 12px; background: #f7f7f7; padding: 0.5em;
+             max-height: 220px; overflow: auto; white-space: pre-wrap; }
+      .ok { color: #137333; }
+      .bad { color: #b3261e; }
+      midi-player { width: 340px; }
+      midi-visualizer { outline: 1px solid #eee; max-width: 100%; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>MIDI player / visualizer lifecycle demo</h1>
+    <p>
+      Each scenario has buttons that trigger the race on demand. The status line
+      shows the final observable state; the log lists every <code>load</code>
+      event and the resolved content token.
+      Open with <code>?autorun=1</code> to run all scenarios automatically.
+    </p>
+
+    <section id="scenario-src">
+      <h2>1. Rapid <code>src</code> switching</h2>
+      <div class="row">
+        <div>
+          <div>
+            <button data-act="src-slow">Load jazz.mid (2s delay)</button>
+            <button data-act="src-fast">Load twinkle_twinkle.mid (0.4s delay)</button>
+            <button data-act="src-burst">Burst: slow, then fast, then slow again</button>
+          </div>
+          <midi-player id="p1"></midi-player>
+          <div class="status" id="s1"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="scenario-soundfont">
+      <h2>2. Change <code>sound-font</code> while loading / after loading</h2>
+      <div class="row">
+        <div>
+          <div>
+            <button data-act="sf-start">Load with slow MIDI</button>
+            <button data-act="sf-switch">Switch SoundFont during load</button>
+            <button data-act="sf-toggle">Toggle SoundFont after load</button>
+            <button data-act="sf-synth">Use oscillator synth (no SoundFont)</button>
+          </div>
+          <midi-player id="p2"></midi-player>
+          <div class="status" id="s2"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="scenario-visualizer">
+      <h2>3. Player bound to a visualizer, then switching songs</h2>
+      <div class="row">
+        <div>
+          <div>
+            <button data-act="viz-a">Load song A (jazz)</button>
+            <button data-act="viz-b">Load song B (twinkle)</button>
+            <button data-act="viz-swap">Swap A and B repeatedly</button>
+          </div>
+          <midi-player id="p3" visualizer="#v3"></midi-player>
+          <div class="status" id="s3"></div>
+        </div>
+        <div>
+          <midi-visualizer id="v3" type="piano-roll"></midi-visualizer>
+          <div class="status" id="s3viz"></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Event log</h2>
+      <div class="log" id="log"></div>
+    </section>
+
+    <script>
+      const player1 = document.getElementById('p1');
+      const player2 = document.getElementById('p2');
+      const player3 = document.getElementById('p3');
+      const visualizer3 = document.getElementById('v3');
+      const logEl = document.getElementById('log');
+
+      // A stable identifier for a NoteSequence: number of notes + total time.
+      function token(ns) {
+        if (!ns) return 'null';
+        return `${ns.notes.length} notes / ${ns.totalTime.toFixed(2)}s`;
+      }
+
+      function controls(player) {
+        return player.shadowRoot.querySelector('.controls');
+      }
+
+      function stateOf(player) {
+        const el = controls(player);
+        const mode = el.classList.contains('loading') ? 'loading'
+            : el.classList.contains('error') ? 'error' : 'ready';
+        return `duration=${player.duration}s content=${token(player.noteSequence)} state=${mode}` +
+               (el.title ? ` title="${el.title}"` : '');
+      }
+
+      function report(id, extra) {
+        const el = document.getElementById(id);
+        el.textContent = extra != null ? extra : '';
+      }
+
+      function log(message, ok) {
+        const line = document.createElement('div');
+        if (ok === true) line.className = 'ok';
+        if (ok === false) line.className = 'bad';
+        line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+        logEl.prepend(line);
+      }
+
+      for (const [player, statusId] of [[player1, 's1'], [player2, 's2'], [player3, 's3']]) {
+        player.addEventListener('load', () => {
+          log(`load #${player.id}: ${stateOf(player)}`);
+          report(statusId, `FINAL: ${stateOf(player)}`);
+          if (player === player3) {
+            report('s3viz', `FINAL visualizer: ${token(visualizer3.noteSequence)}`);
+          }
+        });
+      }
+
+      const delay = (ms) => `?delay=${ms}`;
+      const A_SLOW = `/demo/midi/jazz.mid${delay(2000)}`;
+      const B_FAST = `/demo/midi/twinkle_twinkle.mid${delay(400)}`;
+      const SF_ONE = '/demo/soundfont/sf-one';
+      const SF_TWO = '/demo/soundfont/sf-two';
+
+      // --- scenario 1 ---------------------------------------------------------
+      const actions = {
+        'src-slow': () => { player1.src = A_SLOW; },
+        'src-fast': () => { player1.src = B_FAST; },
+        'src-burst': () => {
+          player1.src = A_SLOW;
+          setTimeout(() => { player1.src = B_FAST; }, 100);
+          setTimeout(() => { player1.src = A_SLOW; }, 200);
+        },
+        // --- scenario 2 -------------------------------------------------------
+        'sf-start': () => {
+          player2.soundFont = SF_ONE;
+          player2.src = A_SLOW;
+        },
+        'sf-switch': () => {
+          player2.src = A_SLOW;
+          setTimeout(() => { player2.soundFont = SF_TWO; }, 150);
+        },
+        'sf-toggle': () => {
+          player2.soundFont = player2.soundFont === SF_ONE ? SF_TWO : SF_ONE;
+        },
+        'sf-synth': () => { player2.soundFont = null; },
+        // --- scenario 3 -------------------------------------------------------
+        'viz-a': () => { player3.src = A_SLOW; },
+        'viz-b': () => { player3.src = B_FAST; },
+        'viz-swap': () => {
+          player3.src = A_SLOW;
+          setTimeout(() => { player3.src = B_FAST; }, 150);
+          setTimeout(() => { player3.src = A_SLOW; }, 300);
+        },
+      };
+
+      document.body.addEventListener('click', (event) => {
+        const act = event.target.closest('[data-act]');
+        if (act) {
+          log(`action: ${act.dataset.act}`);
+          actions[act.dataset.act]();
+        }
+      });
+
+      // Autorun: reproduce the three paths in sequence and print a summary.
+      async function wait(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      async function autorun() {
+        log('--- autorun ---');
+        player1.src = A_SLOW;
+        await wait(200);
+        player1.src = B_FAST;
+        await wait(600);
+        player1.src = A_SLOW;
+        await wait(2500);
+        log(`1. src race FINAL: ${stateOf(player1)}`);
+
+        player2.soundFont = SF_ONE;
+        player2.src = A_SLOW;
+        await wait(300);
+        player2.soundFont = SF_TWO;
+        await wait(2500);
+        log(`2. sound-font race FINAL: ${stateOf(player2)} (soundFont=${player2.soundFont})`);
+
+        player3.src = A_SLOW;
+        await wait(2500);
+        player3.src = B_FAST;
+        await wait(1000);
+        log(`3. visualizer switch FINAL: ${stateOf(player3)} ` +
+            `visualizer=${token(visualizer3.noteSequence)}`);
+        log('--- autorun done ---');
+      }
+
+      if (new URLSearchParams(location.search).get('autorun') === '1') {
+        autorun();
+      }
+    </script>
+  </body>
+</html>
