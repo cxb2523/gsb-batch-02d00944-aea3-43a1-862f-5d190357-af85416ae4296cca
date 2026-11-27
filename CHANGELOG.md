@@ -2,6 +2,19 @@
 
 The plugin tracks commits on `main`; notable changes are listed here by date.
 
+## 2026-11-28
+
+- **UI frame slicing stays consistent at every target size** (`game-asset-pipeline/scripts/slice_frame.py`,
+  `ui-frames.md`): the preview renderer and the JSON layout now share one layout path. When a panel is shorter
+  than its scaled fixed ornaments, the whole edge shrinks by one uniform factor instead of only shrinking the
+  ornaments, so fixed spans are scaled as whole pieces and never repeated; edge tiling counts periods with that
+  same factor and floors to whole periods that never cross a span boundary or a corner; the centre is partitioned
+  from the actual scaled inset rectangle, so it always fills the space between the insets with no seam or
+  overlap. Pixel mode snaps every shared landing boundary once to a whole pixel (half-up, matching the canvas
+  `Math.round`), keeping neighbouring pieces flush with no one-pixel overlap. The canvas `drawFrame()` helpers in
+  `ui-frames.md` (`framePlace`, `frameEdge`, `drawFrame`) use the identical algorithm and produce the same
+  rectangles as the Python preview.
+
 ## 2026-11-20
 
 - **Hands off (core section 1):** a camera the player steers is never moved or zoomed for them, and the character is

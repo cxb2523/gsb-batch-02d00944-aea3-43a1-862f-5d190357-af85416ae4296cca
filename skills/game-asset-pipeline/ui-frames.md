@@ -83,48 +83,89 @@ function frameParts(n, a0, a1, fixed) {
   if (n - a1 > x) out.push([x, n - a1, false]);
   return out;
 }
+// Returns [segments, q]; every span carries the same scale q, and the spans tile [0, len] without gaps.
 function framePlace(list, len, k) {
   let fixedLen = 0, growSrc = 0;
   for (const [a, b, f] of list) f ? (fixedLen += (b - a) * k) : (growSrc += b - a);
-  if (!growSrc) { // the whole edge is ornament: scale it evenly
-    list = list.map(([a, b]) => [a, b, false]); fixedLen = 0; growSrc = list.reduce((t, [a, b]) => t + b - a, 0) || 1;
+  let q, sizes;
+  if (!growSrc || (fixedLen > 0 && fixedLen > len)) { // ornament end to end, or no room: scale the whole edge evenly
+    const total = list.reduce((t, [a, b]) => t + b - a, 0) || 1;
+    q = len / total; sizes = list.map(([a, b]) => (b - a) * q);
+  } else {
+    q = k; const extra = Math.max(0, len - fixedLen);
+    sizes = list.map(([a, b, f]) => f ? (b - a) * k : extra * (b - a) / growSrc);
   }
-  const shrink = fixedLen > len ? len / fixedLen : 1, extra = Math.max(0, len - fixedLen);
   let d = 0;
-  return list.map(([a, b, f]) => {
-    const size = f ? (b - a) * k * shrink : extra * (b - a) / growSrc;
-    const r = [a, b, d, d + size, f]; d += size; return r;
+  const out = list.map(([a, b, f], i) => {
+    const r = [a, b, d, d + sizes[i], f]; d += sizes[i]; return r;
   });
+  if (out.length) { // float drift: the last span ends exactly on the edge length, so nothing crosses a corner
+    const last = out[out.length - 1];
+    out[out.length - 1] = [last[0], last[1], last[2], len, last[4]];
+  }
+  return [out, q];
+}
+// One edge's draw rows [src0, srcLen, d0, d1, isFixed]: fixed spans draw once, plain spans tile by whole periods
+// that never cross a span boundary, so no tile reaches a corner. Pixel mode snaps every landing boundary to a
+// whole pixel before the rows are cut, keeping neighbouring pieces flush without a one-pixel overlap.
+function frameEdge(n, a0, a1, fixed, period, len, k, pixel) {
+  const [list, q] = framePlace(frameParts(n, a0, a1, fixed), len, k);
+  if (len <= 0) return []; // target narrower than the rounded insets: nothing draws along this edge
+  const planned = [], allBounds = [0];
+  for (const [a, b, da, db, f] of list) {
+    let p = !f && period > 0 && period <= b - a ? period : 0;
+    const reps = p ? Math.max(1, Math.floor((db - da) / (p * q) + 1e-9)) : 1;
+    if (!p) p = b - a;
+    const step = (db - da) / reps, bounds = [];
+    for (let i = 0; i <= reps; i++) bounds.push(da + i * step);
+    bounds[reps] = db; // pin the span end against float drift
+    planned.push([a, p, f, bounds]);
+    allBounds.push(...bounds.slice(1));
+  }
+  if (pixel) for (let i = 1; i < allBounds.length - 1; i++) allBounds[i] = Math.round(allBounds[i]);
+  allBounds[allBounds.length - 1] = len;
+  const rows = [];
+  let idx = 0;
+  for (const [a, sl, f, bounds] of planned) {
+    for (let i = 0; i < bounds.length - 1; i++) rows.push([a, sl, allBounds[idx + i], allBounds[idx + i + 1], f]);
+    idx += bounds.length - 1;
+  }
+  return rows;
 }
 function drawFrame(ctx, img, m, x, y, w, h, k = 1) {
   const { l, t, r, b } = m.insets;
   let c = Math.min(k, w / (l + r), h / (t + b));
   if (m.pixel && c >= 1) c = Math.floor(c);
-  const L = l * c, T = t * c, R = r * c, B = b * c, ox = m.x || 0, oy = m.y || 0;
+  let L = l * c, T = t * c, R = r * c, B = b * c;
+  if (m.pixel) [L, T, R, B] = [L, T, R, B].map(v => Math.round(v));
+  const iw = w - L - R, ih = h - T - B, ox = m.x || 0, oy = m.y || 0;
   ctx.imageSmoothingEnabled = !m.pixel;
-  const blit = (sx, sy, sw, sh, dx, dy, dw, dh) => {
-    const x0 = Math.round(x + dx), y0 = Math.round(y + dy), x1 = Math.round(x + dx + dw), y1 = Math.round(y + dy + dh);
+  const blit = (sx, sy, sw, sh, dx, dy, x1, y1) => {
+    const x0 = Math.round(x + dx), y0 = Math.round(y + dy); x1 = Math.round(x + x1); y1 = Math.round(y + y1);
     if (x1 > x0 && y1 > y0 && sw > 0 && sh > 0) ctx.drawImage(img, ox + sx, oy + sy, sw, sh, x0, y0, x1 - x0, y1 - y0);
   };
-  const edge = (n, a0, a1, fixed, period, len, draw) => {
-    for (const [a, b, da, db, f] of framePlace(frameParts(n, a0, a1, fixed), len, c)) {
-      const p = !f && period > 0 && period <= b - a ? period : 0;
-      const reps = p ? Math.max(1, Math.round((db - da) / (p * c))) : 1, step = (db - da) / reps;
-      for (let i = 0; i < reps; i++) draw(a, p || b - a, da + i * step, step);
-    }
-  };
-  const cw = m.w - l - r, ch = m.h - t - b, iw = w - L - R, ih = h - T - B;
-  if (m.center === "tile" && cw > 0 && ch > 0) {
-    const nx = Math.max(1, Math.round(iw / (cw * c))), ny = Math.max(1, Math.round(ih / (ch * c)));
-    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) blit(l, t, cw, ch, L + i * iw / nx, T + j * ih / ny, iw / nx, ih / ny);
-  } else blit(l, t, cw, ch, L, T, iw, ih);
+  const cw = m.w - l - r, ch = m.h - t - b;
+  if (iw > 0 && ih > 0) {
+    if (m.center === "tile" && cw > 0 && ch > 0) {
+      const nx = Math.max(1, Math.round(iw / (cw * c))), ny = Math.max(1, Math.round(ih / (ch * c)));
+      let xb = [], yb = [];
+      for (let i = 0; i <= nx; i++) xb.push(L + iw * i / nx);
+      for (let j = 0; j <= ny; j++) yb.push(T + ih * j / ny);
+      if (m.pixel) { xb = [L, ...xb.slice(1, -1).map(Math.round), w - R]; yb = [T, ...yb.slice(1, -1).map(Math.round), h - B]; }
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) blit(l, t, cw, ch, xb[i], yb[j], xb[i + 1], yb[j + 1]);
+    } else blit(l, t, cw, ch, L, T, w - R, h - B);
+  }
   const { fixed: fx, period: pr, w: W, h: H } = m;
-  edge(W, l, r, fx.top, pr.top, iw, (sa, sl, da, dl) => blit(sa, 0, sl, t, L + da, 0, dl, T));
-  edge(W, l, r, fx.bottom, pr.bottom, iw, (sa, sl, da, dl) => blit(sa, H - b, sl, b, L + da, h - B, dl, B));
-  edge(H, t, b, fx.left, pr.left, ih, (sa, sl, da, dl) => blit(0, sa, l, sl, 0, T + da, L, dl));
-  edge(H, t, b, fx.right, pr.right, ih, (sa, sl, da, dl) => blit(W - r, sa, r, sl, w - R, T + da, R, dl));
-  blit(0, 0, l, t, 0, 0, L, T); blit(W - r, 0, r, t, w - R, 0, R, T);
-  blit(0, H - b, l, b, 0, h - B, L, B); blit(W - r, H - b, r, b, w - R, h - B, R, B);
+  for (const [sa, sl, d0, d1] of frameEdge(W, l, r, fx.top, pr.top, iw, c, !!m.pixel))
+    blit(sa, 0, sl, t, L + d0, 0, L + d1, T);
+  for (const [sa, sl, d0, d1] of frameEdge(W, l, r, fx.bottom, pr.bottom, iw, c, !!m.pixel))
+    blit(sa, H - b, sl, b, L + d0, h - B, L + d1, h);
+  for (const [sa, sl, d0, d1] of frameEdge(H, t, b, fx.left, pr.left, ih, c, !!m.pixel))
+    blit(0, sa, l, sl, 0, T + d0, L, T + d1);
+  for (const [sa, sl, d0, d1] of frameEdge(H, t, b, fx.right, pr.right, ih, c, !!m.pixel))
+    blit(W - r, sa, r, sl, w - R, T + d0, w, T + d1);
+  blit(0, 0, l, t, 0, 0, L, T); blit(W - r, 0, r, t, w - R, 0, w, T);
+  blit(0, H - b, l, b, 0, h - B, L, h); blit(W - r, H - b, r, b, w - R, h - B, w, h);
 }
 ```
 

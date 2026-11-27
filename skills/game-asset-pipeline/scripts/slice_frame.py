@@ -20,6 +20,7 @@ Needs Pillow and NumPy.
 """
 import argparse
 import json
+import math
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -184,6 +185,11 @@ def measure(arr, manual):
 
 
 # Layout below mirrors drawFrame() in ui-frames.md; keep the two in step.
+def snap(v):
+    """Round half away from zero, like JS Math.round for non-negative values (Python's round() is banker's)."""
+    return float(math.floor(v + 0.5))
+
+
 def parts(n, a0, a1, fixed):
     out, x = [], a0
     for s, e in fixed:
@@ -197,65 +203,142 @@ def parts(n, a0, a1, fixed):
 
 
 def place(lst, length, k):
+    """Lay one edge out over `length` destination pixels, with every span scaled by the same factor.
+
+    Returns (segments, q). Each segment is (src0, src1, d0, d1, fixed); the spans tile [0, length] without gaps.
+    While the edge has room, fixed ornaments keep their k-scaled size and the plain spans between them split the
+    remainder in proportion to their source length (q == k). When the target is shorter than the scaled ornaments
+    (or the edge is ornament from end to end) every span shrinks by one factor q < k so the ornaments are scaled
+    down as whole pieces, never repeated, and never pushed past the corners.
+    """
     fixed_len = sum((b - a) * k for a, b, f in lst if f)
     grow_src = sum(b - a for a, b, f in lst if not f)
-    if not grow_src:  # the whole edge is ornament: scale it evenly so it still reaches both corners
+    if not grow_src or 0 < fixed_len > length:  # ornament end to end, or no room for it: scale the whole edge evenly
         total = sum(b - a for a, b, f in lst) or 1
-        lst, fixed_len, grow_src = [(a, b, False) for a, b, f in lst], 0, total
-    shrink = length / fixed_len if fixed_len > length else 1
-    extra = max(0, length - fixed_len)
+        q = length / total
+        sizes = [(b - a) * q for a, b, f in lst]
+    else:
+        q = k
+        extra = max(0.0, length - fixed_len)
+        sizes = [((b - a) * k if f else extra * (b - a) / grow_src) for a, b, f in lst]
     out, d = [], 0.0
-    for a, b, f in lst:
-        size = (b - a) * k * shrink if f else (extra * (b - a) / grow_src if grow_src else 0)
+    for (a, b, f), size in zip(lst, sizes):
         out.append((a, b, d, d + size, f))
         d += size
-    return out
+    if out:  # float drift: the last span ends exactly on the edge length, so nothing crosses a corner
+        a, b, d0, _, f = out[-1]
+        out[-1] = (a, b, d0, length, f)
+    return out, q
 
 
-def render(img, m, w, h, k=1.0):
+def edge_pieces(n, a0, a1, fixed, per, length, k, pixel):
+    """The draw calls for one edge: fixed spans as a single scaled piece, plain spans tiled by whole periods.
+
+    Tiles never cross a span boundary (hence never reach the corner blocks): the period keeps its k-scaled pixel
+    size, only the whole-period count grows. All landing boundaries, including every tile boundary inside a span,
+    are snapped to whole pixels in pixel mode before the rows are cut, so neighbouring pieces share one integer
+    boundary and can neither gap nor overlap. Returns (src0, src_len, d0, d1, is_fixed) rows.
+    """
+    segments, q = place(parts(n, a0, a1, fixed), length, k)
+    if length <= 0:  # target narrower than the rounded insets: nothing can be drawn along this edge
+        return []
+    planned = []  # (src0, src_len, is_fixed, raw boundaries inside the whole edge) per span
+    all_bounds = [0.0]
+    for a, b, da, db, f in segments:
+        p = per if not f and 0 < per <= b - a else 0
+        if p:
+            period_dst = p * q
+            reps = max(1, int(math.floor((db - da) / period_dst + 1e-9)))
+        else:
+            reps, p = 1, b - a
+        step = (db - da) / reps
+        bounds = [da + i * step for i in range(reps + 1)]
+        bounds[-1] = db  # pin the span end, so float drift cannot open a seam between spans
+        planned.append((a, p, f, bounds))
+        all_bounds.extend(bounds[1:])
+    if pixel:
+        all_bounds = [0.0] + [snap(v) for v in all_bounds[1:-1]] + [float(length)]
+    rows, idx = [], 0
+    for a, sl, f, bounds in planned:
+        for i in range(len(bounds) - 1):
+            rows.append((a, sl, all_bounds[idx + i], all_bounds[idx + i + 1], f))
+        idx += len(bounds) - 1
+    return rows
+
+
+def frame_layout(m, w, h, k=1.0):
+    """All destination rectangles of a render at (w, h), in the same units as the JSON's source pixels.
+
+    The scaled insets bound every edge and the centre, so the centre always fills exactly the space between the
+    insets and can neither gap nor overlap the corners. Pixel mode snaps each shared boundary once to a whole
+    pixel, which keeps neighbouring pieces flush without a one-pixel overlap.
+    """
     ins = m["insets"]
     l, t, r, b = ins["l"], ins["t"], ins["r"], ins["b"]
     c = min(k, w / max(1, l + r), h / max(1, t + b))
     if m.get("pixel") and c >= 1:
         c = float(int(c))
+    pixel = bool(m.get("pixel"))
     L, T, R, B = l * c, t * c, r * c, b * c
+    if pixel:
+        L, T, R, B = (snap(L), snap(T), snap(R), snap(B))
+    iw, ih = w - L - R, h - T - B
+    cw, ch = m["w"] - l - r, m["h"] - t - b
+    fx, pr, W, H = m["fixed"], m["period"], m["w"], m["h"]
+    lay = {"w": w, "h": h, "L": L, "T": T, "R": R, "B": B, "iw": iw, "ih": ih,
+           "cw": cw, "ch": ch, "edges": {}, "center": []}
+    lay["edges"]["top"] = edge_pieces(W, l, r, fx["top"], pr["top"], iw, c, pixel)
+    lay["edges"]["bottom"] = edge_pieces(W, l, r, fx["bottom"], pr["bottom"], iw, c, pixel)
+    lay["edges"]["left"] = edge_pieces(H, t, b, fx["left"], pr["left"], ih, c, pixel)
+    lay["edges"]["right"] = edge_pieces(H, t, b, fx["right"], pr["right"], ih, c, pixel)
+    if iw <= 0 or ih <= 0:  # the rounded insets already meet: no room for a centre
+        pass
+    elif m["center"] == "tile" and cw > 0 and ch > 0:
+        nx = max(1, round(iw / (cw * c)))
+        ny = max(1, round(ih / (ch * c)))
+        xb = [L + iw * i / nx for i in range(nx + 1)]
+        yb = [T + ih * j / ny for j in range(ny + 1)]
+        if pixel:
+            xb = [L] + [snap(v) for v in xb[1:-1]] + [w - R]
+            yb = [T] + [snap(v) for v in yb[1:-1]] + [h - B]
+        for i in range(nx):
+            for j in range(ny):
+                lay["center"].append((l, t, cw, ch, xb[i], yb[j], xb[i + 1], yb[j + 1]))
+    else:
+        lay["center"].append((l, t, cw, ch, L, T, w - R, h - B))
+    return lay
+
+
+def render(img, m, w, h, k=1.0):
+    lay = frame_layout(m, w, h, k)
+    w, h = lay["w"], lay["h"]
+    L, T, R, B = lay["L"], lay["T"], lay["R"], lay["B"]
+    W, H = m["w"], m["h"]
+    l, t, r, b = m["insets"]["l"], m["insets"]["t"], m["insets"]["r"], m["insets"]["b"]
     out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     resample = Image.NEAREST if m.get("pixel") else Image.LANCZOS
 
-    def blit(sx, sy, sw, sh, dx, dy, dw, dh):
-        x0, y0, x1, y1 = round(dx), round(dy), round(dx + dw), round(dy + dh)
+    def blit(sx, sy, sw, sh, dx, dy, x1, y1):
+        x0, y0 = int(snap(dx)), int(snap(dy))
+        x1, y1 = int(snap(x1)), int(snap(y1))
         if x1 > x0 and y1 > y0 and sw > 0 and sh > 0:
             piece = img.crop((sx, sy, sx + sw, sy + sh)).resize((x1 - x0, y1 - y0), resample)
             out.alpha_composite(piece, (x0, y0))
 
-    def edge(n, a0, a1, fixed, per, length, draw):
-        for a, b, da, db, f in place(parts(n, a0, a1, fixed), length, c):
-            p = per if not f and 0 < per <= b - a else 0
-            reps = max(1, round((db - da) / (p * c))) if p else 1
-            step = (db - da) / reps
-            for i in range(reps):
-                draw(a, p or b - a, da + i * step, step)
-
-    cw, ch = m["w"] - l - r, m["h"] - t - b
-    if m["center"] == "tile" and cw > 0 and ch > 0:
-        nx, ny = max(1, round((w - L - R) / (cw * c))), max(1, round((h - T - B) / (ch * c)))
-        sw, sh = (w - L - R) / nx, (h - T - B) / ny
-        for i in range(nx):
-            for j in range(ny):
-                blit(l, t, cw, ch, L + i * sw, T + j * sh, sw, sh)
-    else:
-        blit(l, t, cw, ch, L, T, w - L - R, h - T - B)
-    fx, pr, W, H = m["fixed"], m["period"], m["w"], m["h"]
-    edge(W, l, r, fx["top"], pr["top"], w - L - R, lambda sa, sl, da, dl: blit(sa, 0, sl, t, L + da, 0, dl, T))
-    edge(W, l, r, fx["bottom"], pr["bottom"], w - L - R,
-         lambda sa, sl, da, dl: blit(sa, H - b, sl, b, L + da, h - B, dl, B))
-    edge(H, t, b, fx["left"], pr["left"], h - T - B, lambda sa, sl, da, dl: blit(0, sa, l, sl, 0, T + da, L, dl))
-    edge(H, t, b, fx["right"], pr["right"], h - T - B,
-         lambda sa, sl, da, dl: blit(W - r, sa, r, sl, w - R, T + da, R, dl))
+    for sx, sy, sw, sh, dx, dy, x1, y1 in lay["center"]:
+        blit(sx, sy, sw, sh, dx, dy, x1, y1)
+    for sa, sl, d0, d1, _f in lay["edges"]["top"]:
+        blit(sa, 0, sl, t, L + d0, 0, L + d1, T)
+    for sa, sl, d0, d1, _f in lay["edges"]["bottom"]:
+        blit(sa, H - b, sl, b, L + d0, h - B, L + d1, h)
+    for sa, sl, d0, d1, _f in lay["edges"]["left"]:
+        blit(0, sa, l, sl, 0, T + d0, L, T + d1)
+    for sa, sl, d0, d1, _f in lay["edges"]["right"]:
+        blit(W - r, sa, r, sl, w - R, T + d0, w, T + d1)
     blit(0, 0, l, t, 0, 0, L, T)
-    blit(W - r, 0, r, t, w - R, 0, R, T)
-    blit(0, H - b, l, b, 0, h - B, L, B)
-    blit(W - r, H - b, r, b, w - R, h - B, R, B)
+    blit(W - r, 0, r, t, w - R, 0, w, T)
+    blit(0, H - b, l, b, 0, h - B, L, h)
+    blit(W - r, H - b, r, b, w - R, h - B, w, h)
     return out
 
 
