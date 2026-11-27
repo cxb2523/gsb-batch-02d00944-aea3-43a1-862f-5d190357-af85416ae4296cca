@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>crisp-images lifecycle harness</title>
+<style>
+  html, body { margin: 0; background: #1a1a1a; color: #ddd;
+               font: 14px/1.5 Consolas, monospace; }
+  #stage img { display: block; }
+  #log { white-space: pre-wrap; padding: 8px; }
+  .pass { color: #6f6; } .fail { color: #f66; font-weight: bold; }
+</style>
+<body>
+<div id="stage"></div>
+<div id="log"></div>
+
+<!-- The real userscript, served from the repo over http (no @grant needed to run). -->
+<script src="/crisp-images.user.js"></script>
+<script>
+'use strict';
+// Enable for this origin before the userscript's first scheduled sweep matters.
+localStorage.setItem('crispImages.enabled.' + location.host, '1');
+// The userscript may have already read its start flag during this same load, so drive
+// its real on/off entry point too (the same one Alt+P uses).
+window.addEventListener('load', () => {
+  if (window.__crispImages && !window.__crispImages.enabled) window.__crispImages.setEnabled(true);
+});
+
+const stage = document.getElementById('stage');
+const logEl = document.getElementById('log');
+const CI = window.__crispImages;
+
+// Build a big solid-ish PNG data URL in-page: never tainted, large enough to pass
+// the size filter (>= 700 x 1066). A distinct fill per page so bitmaps differ.
+function makePage(w, h, rgb) {
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const g = cv.getContext('2d');
+  g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+  g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(0,0,0,.6)';
+  g.lineWidth = 4;
+  g.strokeRect(2, 2, w - 4, h - 4);
+  g.font = '64px monospace';
+  g.fillStyle = 'rgba(255,255,255,.85)';
+  g.fillText(`${w}x${h}`, 40, 90);
+  return cv.toDataURL('image/png');
+}
+const PAGE_A = makePage(900, 1300, [180, 40, 40]);
+const PAGE_B = makePage(900, 1300, [40, 60, 180]);
+const PAGE_C = makePage(900, 1300, [40, 150, 60]);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Count blob: URLs still reachable from the live <img> elements (src/srcset/currentSrc).
+function liveDisplayedBlobs() {
+  const set = new Set();
+  for (const img of document.images) {
+    for (const v of [img.getAttribute('src'), img.getAttribute('srcset'), img.currentSrc]) {
+      if (v && v.startsWith('blob:')) set.add(v);
+    }
+  }
+  return set;
+}
+function stateOf(img) { return CI.state(img); }
+
+// Run a named check; record pass/fail without throwing, so later checks still run.
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    logEl.innerHTML += `<span class="pass">PASS</span> ${name}\n`;
+  } catch (e) {
+    results.push({ name, ok: false, err: String(e && e.message || e) });
+    logEl.innerHTML += `<span class="fail">FAIL</span> ${name} :: ${e && e.message || e}\n`;
+  }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+
+// Wait until predicate() truthy.
+async function until(pred, msg, timeout = 15000) {
+  const t0 = performance.now();
+  while (performance.now() - t0 < timeout) {
+    if (await pred()) return;
+    await sleep(150);
+  }
+  throw new Error('timeout: ' + msg);
+}
+
+// Insert a fresh <img> showing `src`, wait until the userscript has resampled it
+// (a blob: URL is registered and the element shows one) and the pass has fully settled.
+async function mountResampled(src) {
+  stage.innerHTML = '';
+  const img = new Image();
+  img.src = src;
+  stage.appendChild(img);
+  await until(async () => {
+    const s = stateOf(img);
+    return s && !s.busy && /lanczos3|nearest/.test(s.status || '') &&
+      !!s.blobUrl && (img.currentSrc || '').startsWith('blob:');
+  }, 'image resampled to a blob URL');
+  return img;
+}
+
+window.__test = { results, makePage, PAGE_A, PAGE_B, PAGE_C, sleep, until, assert,
+  liveDisplayedBlobs, stateOf, mountResampled, stage, check };
+window.__testDone = false;
+</script>
+</body>

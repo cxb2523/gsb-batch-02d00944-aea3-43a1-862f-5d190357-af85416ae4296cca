@@ -946,16 +946,40 @@ void main() {
     }
   }
 
-  // keepSnapshot is only for switching off (see restore). Everywhere else the snapshot
-  // goes with the cache: dropCache runs when the page puts a DIFFERENT image in the
-  // element, and a snapshot of the old page would then be resampled in place of the new.
-  function dropCache(s, keepSnapshot) {
-    for (const url of s.cache.values()) forgetBlob(url);
-    s.cache.clear();
-    s.blobUrl = null;
-    if (s.safeUrl && !keepSnapshot) {
+  // Release every URL held for one image: its resample cache, the bitmap currently shown,
+  // and the original-image snapshot. The cache lifecycle is tied to the page the element
+  // currently shows, so this runs whenever the element moves to a DIFFERENT page (record/
+  // adopt) and when the script is switched off (restore). A snapshot of the old page must
+  // go too: kept, it would be resampled in place of the new one, and it still counts
+  // against the memory budget.
+  //
+  // keepUrl: the single URL the element is still painting after a hand-back. That happens
+  // only on switch-off when the site's own URL is dead and its snapshot is shown instead
+  // (see restore): revoking it would break the image, so it is retained on its own while
+  // every other URL is returned.
+  function dropCache(s, keepUrl = null) {
+    const keep = (url) => !!url && url === keepUrl;
+    for (const [k, url] of [...s.cache]) {
+      if (keep(url)) continue;
+      s.cache.delete(k);
+      forgetBlob(url);
+    }
+    if (!keep(s.blobUrl)) s.blobUrl = null;
+    if (s.safeUrl && !keep(s.safeUrl)) {
       forgetBlob(s.safeUrl);
       s.safeUrl = null;
+    }
+    // A resample that finished after its result was already dropped (the page turned, or
+    // the script was switched off, while it was still encoding) registers its blob: URL
+    // without belonging to the cache any more. Nothing can show it, so reclaim it rather
+    // than leave it stranded in the registry and counted against the budget. Anything the
+    // element is actually displaying (pinned, or the hand-backed snapshot above) is kept.
+    for (const [url, rec] of blobs) {
+      if (rec.s !== s || keep(url) || pinned(rec, url)) continue;
+      rec.s.cache.delete(rec.key);
+      if (rec.s.blobUrl === url) rec.s.blobUrl = null;
+      if (rec.s.safeUrl === url) rec.s.safeUrl = null;
+      forgetBlob(url);
     }
   }
 
@@ -964,6 +988,22 @@ void main() {
       if (s.cache.size <= CACHE_MAX) break;
       if (url === s.blobUrl) continue;        // never evict what is on screen
       s.cache.delete(k);
+      forgetBlob(url);
+    }
+  }
+
+  // A blob's element can be removed without any dropCache running (the page just drops
+  // the node). Such blobs would otherwise stay registered and counted against the budget
+  // until the budget eviction happened to reach them. A disconnected element shows
+  // nothing, so every URL recorded against it is reclaimed. Connected elements are never
+  // touched: whatever they are displaying is pinned and stays.
+  function reapOrphans() {
+    for (const [url, rec] of blobs) {
+      const img = rec.s.el.deref();
+      if (img && img.isConnected) continue;
+      rec.s.cache.delete(rec.key);
+      if (rec.s.blobUrl === url) rec.s.blobUrl = null;
+      if (rec.s.safeUrl === url) rec.s.safeUrl = null;
       forgetBlob(url);
     }
   }
@@ -1834,22 +1874,34 @@ void main() {
 
   async function restore(img) {
     const s = state.get(img);
-    // Busy: processImage calls this again when it finishes (see its finally).
+    // Busy: processImage calls this again from its finally when the pass finishes. Leave
+    // everything in place until then - dropping its blobs under a running encode would
+    // race its trackBlob and strand (or revoke) a URL out from under the element.
     if (!s || s.busy) return;
+    // Set while the element ends on our snapshot because the site's own source is dead.
+    // That snapshot is still being painted, so dropCache keeps it and revokes the rest.
+    let shownSnapshot = null;
     if (s.ourKey !== null && pageKey(img) === s.ourKey) {
       s.busy = true;                    // our own swap, guarded like processImage's
-      // The site's own image back - or, where its URL is dead, our snapshot of it: the
-      // same bitmap, and better than a broken image.
+      // The site's own image back. Where its URL is dead the original snapshot is the
+      // only intact copy, so it stays on the element through this swap.
       try {
-        if (!await showSite(img, s) && s.safeUrl) await showOurs(img, s, s.safeUrl);
+        if (!await showSite(img, s) && s.safeUrl) {
+          await showOurs(img, s, s.safeUrl);
+          shownSnapshot = s.safeUrl;
+        }
       } finally {
         s.busy = false;
       }
-      // Switched back on meanwhile: the next sweep takes it from here.
+      // Switched back on meanwhile: the next sweep takes it from here, and its cache must
+      // survive so a filter switch stays instant.
       if (enabled) { s.key = null; schedule(); return; }
     }
-    // Keep the snapshot only if the element ended up showing it.
-    dropCache(s, !!s.safeUrl && img.currentSrc === s.safeUrl);
+    // Switched off: hand back every cached resample and snapshot for this image, apart
+    // from a snapshot the element is still showing. Runs only after the swap above has
+    // landed (or nothing of ours was on screen), so a revoked URL is never the one the
+    // element is painting - no broken image.
+    dropCache(s, shownSnapshot);
     releaseOwn(img, s);
     unrelaxContainers(img);
     s.key = null;
@@ -2005,6 +2057,8 @@ void main() {
       // and all.
       for (const img of visible) if (!img.isConnected) visible.delete(img);
       pruneBoxes();
+      // Return the blob URLs of any element the page removed, so they leave the budget.
+      reapOrphans();
       columnsAt = 0;
       pageRule(true);
       guardScrollbar();
@@ -2472,6 +2526,17 @@ void main() {
     process: (img) => processImage(img || document.images[0]),
     memory: () => ({ blobs: blobs.size, mb: +(blobBytes / 1e6).toFixed(2),
                      budgetMb: CFG.blobBudget / 1e6 }),
+    // The blob: URLs the registry still holds, in creation order. A test for the cache
+    // lifecycle needs to see exactly what survives a page turn or a switch-off; the
+    // count in memory() alone cannot name the survivors. Debug only.
+    blobUrls: () => [...blobs.keys()],
+    hasBlob: (url) => blobs.has(url),
+    // Debug/test only: shrink the budget so an over-budget eviction can be forced without
+    // resampling dozens of images. Restored by reloading the page.
+    setBudgetBytes: (n) => { CFG.blobBudget = Math.max(0, +n || 0); },
+    // The same on/off path the Alt+P key uses, reachable from the console and tests.
+    setEnabled: (on) => setEnabled(!!on),
+    get enabled() { return enabled; },
     state: (img) => state.get(img || document.images[0]),
     // In css px from the window's left edge: cbL..cbR is the image's column, L..R the band
     // it fills. null means the window.
