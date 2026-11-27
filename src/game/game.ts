@@ -31,6 +31,10 @@ export class Game {
   private flightMs = 0;
   private paused = false;
   private ended = false;
+  // authoritative time-scale state, kept in sync with the audio graph and the
+  // HUD slow-mo marker across pause/resume and crash transitions
+  private timeScale = 1;
+  private slowmo = false;
   private meter = 100;
   private maxAltitude: number;
   private comboCeiling: number;
@@ -95,6 +99,10 @@ export class Game {
     // sprites aren't covered by compile() — render them near-invisibly for a few frames
     const p = this.plane.position;
     this.explosion.warmup(new THREE.Vector3(p.x, p.y, p.z - 6));
+    this.audio.init(); // every run resumes or rebuilds the shared audio clock
+    this.audio.setTimeScale(1); // clean slate — no slow-mo leakage between runs
+    this.timeScale = 1;
+    this.slowmo = false;
     this.audio.startEngine();
     this.audio.startMusic();
     this.lastTime = performance.now();
@@ -128,6 +136,11 @@ export class Game {
     const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
 
+    // pause is checked before any clock advances, so it freezes flight, the
+    // crash cinematic and the audio clock alike (crash included)
+    if (this.input.consumePause()) this.setPaused(!this.paused);
+    if (this.paused) return;
+
     // adaptive quality: measure fps over ~2s windows, degrade if struggling
     if (this.perfWarmup > 0) {
       this.perfWarmup -= rawDt;
@@ -151,7 +164,8 @@ export class Game {
       }
     }
 
-    // crash cinematic: tumbling camera, explosion, then the crash screen
+    // crash cinematic: one game clock (rawDt) drives the explosion, the
+    // falling camera and the suspended-aware crash SFX; pause above halts it
     if (this.crashing) {
       this.crashElapsed += rawDt;
       this.explosion?.update(rawDt);
@@ -174,12 +188,6 @@ export class Game {
       return;
     }
 
-    if (this.input.consumePause()) {
-      this.paused = !this.paused;
-      this.onPause(this.paused);
-    }
-    if (this.paused) return;
-
     const state = this.input.read();
 
     // meter: boost & slow-mo share it, slow-mo drains faster
@@ -199,6 +207,9 @@ export class Game {
     const dt = rawDt * timeScale;
     this.elapsed += dt;
     this.flightMs += rawDt * 1000;
+    // one authoritative state feeds both the audio graph and the HUD marker
+    this.slowmo = slowmo;
+    this.timeScale = timeScale;
     this.audio.setTimeScale(timeScale);
     this.hud.setSlowmo(slowmo);
 
@@ -243,6 +254,10 @@ export class Game {
       this.audio.crash();
       this.audio.stopEngine(); // engine dies with the plane
       this.audio.stopMusic();
+      // clear slow-mo so the cinematic runs at full tape speed; audio and HUD
+      // move together, then crash()/explosion run on the shared rawDt clock
+      this.slowmo = false;
+      this.timeScale = 1;
       this.audio.setTimeScale(1);
       this.explosion.reset(new THREE.Vector3(p.x, p.y, p.z - 1.2));
       this.crashing = true;
@@ -289,16 +304,34 @@ export class Game {
     this.input.dispose(); // stop intercepting touches so end-screen buttons tap cleanly
     this.audio.stopEngine();
     this.audio.stopMusic();
+    this.audio.stopVoices();
+    this.timeScale = 1;
+    this.slowmo = false;
     this.audio.setTimeScale(1);
+    this.hud.setSlowmo(false);
     this.hud.hide();
     document.body.classList.remove('playing');
     this.onEnd(end);
   }
 
+  /** Single pause transition used by both the keyboard toggle and resume().
+   *  The audio clock is suspended/thawed here, never recreated. */
+  private setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.audio.suspend(); // engine, music and one-shots freeze in place
+      this.hud.setSlowmo(false); // marker hidden while the pause card is up
+    } else {
+      this.lastTime = performance.now(); // avoid a catch-up time jump
+      this.audio.resume(); // restore at current speed + slow-mo, no new nodes
+      this.hud.setSlowmo(this.slowmo); // re-sync marker to authoritative state
+    }
+    this.onPause(paused);
+  }
+
   resume() {
-    this.paused = false;
-    this.lastTime = performance.now();
-    this.onPause(false);
+    this.setPaused(false);
   }
 
   dispose() {
@@ -307,8 +340,10 @@ export class Game {
     this.explosion.dispose();
     window.removeEventListener('resize', this.onResize);
     this.input.dispose();
-    this.audio.stopEngine();
-    this.audio.stopMusic();
+    // release this run's oscillators, timers and gain nodes; a later run gets
+    // a fresh graph instead of accumulating on top of the old one
+    this.audio.dispose();
+    this.hud.setSlowmo(false);
     this.world.dispose();
     document.body.classList.remove('playing');
   }
