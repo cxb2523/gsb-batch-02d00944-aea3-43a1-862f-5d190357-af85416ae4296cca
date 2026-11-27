@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="400" viewBox="0 0 840 400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+  <rect x="0" y="0" width="840" height="400" rx="6" fill="#edebe9"/>
+
+  <g stroke="#d9d5d0" fill="#ffffff">
+    <rect x="40" y="150" width="180" height="100" rx="3"/>
+    <rect x="330" y="150" width="180" height="100" rx="3"/>
+    <rect x="620" y="150" width="180" height="100" rx="3"/>
+  </g>
+  <g fill="#3a3a3a" font-size="15" font-weight="600" text-anchor="middle">
+    <text x="130" y="192">Your browser</text>
+    <text x="420" y="192">Server</text>
+    <text x="710" y="192">Agent</text>
+  </g>
+  <g fill="#6f6b66" font-size="12" text-anchor="middle">
+    <text x="130" y="214">the board</text>
+    <text x="420" y="214">referee · chess.js</text>
+    <text x="710" y="214">Claude, or any CLI</text>
+  </g>
+
+  <g stroke="#d97757" stroke-width="2" fill="none">
+    <path d="M220 175 H322"/>
+    <path d="M510 163 H612"/>
+    <path d="M510 187 H612" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="#d97757">
+    <path d="M322 170 l10 5 -10 5 z"/>
+    <path d="M612 158 l10 5 -10 5 z"/>
+    <path d="M612 182 l10 5 -10 5 z"/>
+  </g>
+  <g fill="#b05a3e" font-size="12">
+    <text x="271" y="145" text-anchor="middle">POST /api/move</text>
+    <text x="561" y="130" text-anchor="middle">tmux send-keys · push</text>
+    <text x="561" y="147" text-anchor="middle">GET /api/wait · pull</text>
+  </g>
+
+  <g stroke="#6a89b5" stroke-width="2" fill="none">
+    <path d="M620 233 H518"/>
+    <path d="M330 233 H228"/>
+  </g>
+  <g fill="#6a89b5">
+    <path d="M518 238 l-10 -5 10 -5 z"/>
+    <path d="M228 238 l-10 -5 10 -5 z"/>
+  </g>
+  <g fill="#54719c" font-size="12">
+    <text x="569" y="262" text-anchor="middle">claude.mjs move</text>
+    <text x="279" y="262" text-anchor="middle">SSE update</text>
+  </g>
+
+  <text x="420" y="330" text-anchor="middle" fill="#6f6b66" font-size="12">every move is validated server-side; the agent replies with the same CLI either way</text>
+</svg>

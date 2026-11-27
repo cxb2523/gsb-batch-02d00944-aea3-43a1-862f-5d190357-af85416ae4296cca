@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chess vs Claude</title>
+  <meta name="description" content="Play chess against Claude on your coding break, a little mini-game between you and your terminal agent.">
+  <meta name="theme-color" content="#edebe9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161512" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%23b58863'/%3E%3Ctext x='16' y='25' font-size='24' text-anchor='middle' fill='%23f0d9b5'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="layout">
+    <section class="board-panel">
+      <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true">Connecting…</div>
+      <div class="nudge-line" id="nudge-banner" role="alert" hidden>Claude seems idle —
+        <button id="nudge" class="link-button" type="button" aria-label="Nudge Claude">nudge</button></div>
+      <div class="captured-row">
+        <div class="captured" id="captured-top" aria-label="Pieces you have captured"></div>
+        <div class="clock" id="clock-top" role="timer" aria-label="Opponent's clock" hidden></div>
+      </div>
+      <div class="board-wrap">
+        <div class="board" id="board" role="grid" aria-label="Chess board"></div>
+      </div>
+      <div class="captured-row">
+        <div class="captured" id="captured-bottom" aria-label="Pieces Claude has captured"></div>
+        <div class="clock" id="clock-bottom" role="timer" aria-label="Your clock" hidden></div>
+      </div>
+      <div class="error-line" id="error-bar" role="alert" aria-live="assertive" hidden></div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="title-row">
+        <button id="sound-toggle" class="sound-toggle" type="button" title="Toggle sounds" aria-label="Toggle sounds">
+          <svg class="icon-on" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" stroke="none"/>
+            <path d="M10.5 5.5a3.2 3.2 0 0 1 0 5" stroke-linecap="round"/>
+          </svg>
+          <svg class="icon-off" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" stroke="none"/>
+            <path d="M10.5 6.2L14 9.8M14 6.2L10.5 9.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="controls">
+        <label class="tc-row wide" for="time-control">Clock
+          <!-- Options mirror PRESETS in chess-app/server/clock.mjs — keep in step. -->
+          <select id="time-control">
+            <option value="">Untimed</option>
+            <option value="rapid">Rapid · 10 min</option>
+            <option value="classical">Classical · 30 min</option>
+          </select>
+        </label>
+        <button id="new-white">New · White</button>
+        <button id="new-black">New · Black</button>
+        <button id="takeback">Take back</button>
+        <button id="offer-draw">Offer draw</button>
+        <a id="download-pgn" class="button-link" href="/api/pgn" download="chess-vs-claude.pgn">Download PGN</a>
+        <button id="resign" class="danger">Resign</button>
+        <button id="quit" class="danger wide">End session</button>
+      </div>
+      <div class="draw-card" id="draw-banner" role="alert" hidden>
+        <p>Claude offers a draw.</p>
+        <div class="draw-actions">
+          <button id="draw-accept">Accept</button>
+          <button id="draw-decline">Decline</button>
+        </div>
+      </div>
+      <h2>Moves</h2>
+      <p class="history-hint">Click a move or use ← → to review; End returns to the game.</p>
+      <ol class="history" id="history"></ol>
+    </aside>
+  </main>
+
+  <div class="promo-overlay" id="promo-overlay" role="dialog" aria-modal="true" aria-label="Choose promotion piece" hidden>
+    <div class="promo-box">
+      <p>Promote to:</p>
+      <div class="promo-choices" id="promo-choices"></div>
+    </div>
+  </div>
+
+  <script src="board.js"></script>
+</body>
+</html>

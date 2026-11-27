@@ -1,0 +1,473 @@
+/* claude-chess UI — paper-light chrome with a dark twin.
+ * Every color lives in a custom property on :root; dark mode swaps them via
+ * prefers-color-scheme (no toggle, no settings). The board itself is the same
+ * in both modes. --accent is set at runtime from the announced opponent and
+ * stays neutral until one announces itself. */
+
+:root {
+  --page: #edebe9;
+  --panel: #ffffff;
+  --panel-hover: #f6f4f2;
+  --border: #d9d5d0;
+  --text: #3a3a3a;
+  --muted: #6f6b66;
+  --btn-text: #4d4a46;
+  --chip: rgba(0, 0, 0, 0.05);
+  --zebra: rgba(0, 0, 0, 0.045);
+  --light-sq: #f0d9b5;
+  --dark-sq: #b58863;
+  --coord: rgba(60, 40, 20, 0.55);
+  --hint: rgba(20, 20, 20, 0.22);
+  --accent: #8a8a8a;
+  --danger: #b04a3a;
+  --scrim: rgba(0, 0, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #161512;
+    --panel: #2a2724;
+    --panel-hover: #34302c;
+    --border: #3a3733;
+    --text: #c9c6c2;
+    --muted: #8f8b86;
+    --btn-text: #b5b2ae;
+    --chip: rgba(255, 255, 255, 0.1);
+    --zebra: rgba(255, 255, 255, 0.04);
+    --scrim: rgba(0, 0, 0, 0.55);
+  }
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.layout {
+  display: flex;
+  gap: 26px;
+  padding: 26px 30px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ------------------------------------------------------------ board panel */
+
+.board-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Quiet text lines instead of boxes: status above the board, an optional
+ * nudge line under it, a thin danger line below the board. */
+.status-bar {
+  min-height: 18px;
+  margin: 0 0 4px 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.status-bar.over { color: var(--text); font-weight: 600; }
+
+.nudge-line {
+  margin: 0 0 4px 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.error-line {
+  margin: 6px 2px 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* ------------------------------------------------------------ board */
+
+.board-wrap { line-height: 0; }
+
+/* Squares scale with the viewport so the board fits phones (~11vw each,
+ * leaving room for page padding) without exceeding desktop size. */
+.board {
+  display: inline-grid;
+  grid-template-columns: repeat(8, clamp(34px, 11vw, 76px));
+  grid-template-rows: repeat(8, clamp(34px, 11vw, 76px));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  user-select: none;
+}
+
+.square {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none; /* let pointer-drag own touches instead of scrolling */
+}
+
+.square.light { background: var(--light-sq); }
+.square.dark  { background: var(--dark-sq); }
+
+/* Last move gets an accent wash; a checked king gets the same treatment in
+ * the danger color. Both sit under the piece. */
+.square.last-move::after,
+.square.in-check::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.square.last-move::after { background: var(--accent); opacity: 0.3; }
+.square.in-check::after  { background: var(--danger); opacity: 0.4; }
+
+.square.selected,
+.square.drop-target { box-shadow: inset 0 0 0 3px var(--accent); }
+
+/* Legal-move hints (client-side engine; absent if it fails to load).
+ * Dots are 30% of the square — 12px at 40px squares. */
+.square.hint::before {
+  content: "";
+  position: absolute;
+  width: 30%;
+  height: 30%;
+  border-radius: 50%;
+  background: var(--hint);
+  pointer-events: none;
+  z-index: 2;
+}
+.square.hint-capture::before {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  border: 3px solid var(--hint);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.piece {
+  width: 95%;
+  height: 95%;
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.piece.drag-source { opacity: 0.35; }
+
+.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+}
+
+.coord {
+  position: absolute;
+  z-index: 1;
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--coord);
+  pointer-events: none;
+}
+.coord.rank { top: 1px; left: 2px; }
+.coord.file { bottom: 1px; right: 2px; }
+
+/* ------------------------------------------------------------ captured */
+
+.captured-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.captured-row .captured { flex: 1; min-width: 0; }
+.captured {
+  min-height: 22px;
+  margin: 5px 1px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Clocks flank the board, lichess-style: opponent above, you below. Dim while
+ * the other side is thinking, lit while yours runs, red inside the last eighth
+ * of the budget, struck through once the flag has fallen. */
+.clock {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: var(--chip);
+  color: var(--muted);
+}
+.clock.active {
+  color: var(--text);
+  background: var(--panel);
+  border-color: var(--border);
+}
+.clock.emerg {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.clock.flagged {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.tc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tc-row select {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 6px 8px;
+  background: var(--panel);
+  color: var(--btn-text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+.captured-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  padding: 2px 5px;
+  background: var(--chip);
+  border-radius: 3px;
+  filter: saturate(0.85);
+}
+.captured-piece {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+.material-lead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------ side panel */
+
+.side-panel { width: 236px; }
+
+/* No heading — the status bar above the board already names the opponent.
+ * The row exists only to park the sound toggle at the top right. */
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+button.sound-toggle {
+  background: none;
+  border: none;
+  padding: 3px;
+  line-height: 0;
+  color: var(--muted);
+  cursor: pointer;
+}
+button.sound-toggle:hover { color: var(--text); }
+.sound-toggle .icon-off { display: none; }
+.sound-toggle.muted .icon-on { display: none; }
+.sound-toggle.muted .icon-off { display: inline; }
+
+/* ------------------------------------------------------------ controls */
+
+.controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.controls button,
+.controls .button-link {
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.2;
+  padding: 7px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--btn-text);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.controls button:not(:disabled):hover,
+.controls .button-link:hover { background: var(--panel-hover); }
+.controls .danger { color: var(--danger); }
+.controls .wide { grid-column: 1 / -1; }
+.controls button:disabled { opacity: 0.45; cursor: default; }
+
+/* ------------------------------------------------------------ draw card */
+
+.draw-card {
+  margin: 8px 0 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+.draw-card p {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--text);
+}
+.draw-actions { display: flex; gap: 5px; }
+.draw-actions button {
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 3px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--btn-text);
+  cursor: pointer;
+}
+.draw-actions button:hover { background: var(--panel-hover); }
+#draw-accept {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+#draw-accept:hover { background: var(--accent); opacity: 0.9; }
+
+/* ------------------------------------------------------------ move list */
+
+.side-panel h2 {
+  margin: 14px 0 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.history-hint {
+  margin: 2px 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 300px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--muted);
+}
+
+.history li {
+  display: flex;
+  gap: 6px;
+  padding: 2px 7px;
+}
+.history li:nth-child(odd) { background: var(--zebra); }
+
+.history .move-no {
+  flex: none;
+  width: 18px;
+  opacity: 0.45;
+}
+.history .move {
+  cursor: pointer;
+  min-width: 38px;
+  padding: 0 4px;
+  border-radius: 2px;
+}
+.history .move:hover { background: var(--chip); }
+.history .move.current { background: var(--accent); color: #fff; }
+
+/* ------------------------------------------------------------ promotion */
+
+.promo-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+
+.promo-box {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 14px 16px;
+  text-align: center;
+}
+.promo-box p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.promo-choices { display: flex; gap: 6px; }
+.promo-choices button {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.promo-choices button:hover { background: var(--chip); }
+.promo-piece {
+  width: 44px;
+  height: 44px;
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ small screens */
+
+@media (max-width: 640px) {
+  body { align-items: flex-start; }
+  .layout { gap: 16px; padding: 12px; }
+  .side-panel { width: 100%; max-width: none; }
+  .history { max-height: 180px; }
+}
