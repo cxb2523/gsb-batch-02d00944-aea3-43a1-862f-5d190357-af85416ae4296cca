@@ -124,9 +124,16 @@ const yieldTask = () => new Promise((r) => { waiting.push(r); channel.port2.post
  * step(dt, t): advance the world one frame (env + scene update). render(): draw the frame to the canvas.
  * script: [{ at: seconds, run() }] events fired on time (scene buttons, time and weather changes).
  * audio: the Ambience (sound is rendered offline in sync), or null for a silent clip.
+ * signal: optional AbortSignal; aborting stops the render at the next frame (AbortError).
  */
-export async function renderClip({ canvas, step, render, audio = null, seconds = 15, fps = 60, bitrate = 18e6, script = [], onProgress }) {
+export async function renderClip({ canvas, step, render, audio = null, seconds = 15, fps = 60, bitrate = 18e6, script = [], onProgress, signal = null }) {
   if (typeof VideoEncoder === 'undefined') throw new Error('This browser has no WebCodecs (use Chrome)');
+  const checkCancel = () => {
+    if (!signal?.aborted) return;
+    const e = new Error('Export cancelled');
+    e.name = 'AbortError';
+    throw e;
+  };
   const width = canvas.width, height = canvas.height;
   const cfg = await pickCodec(width, height, fps, bitrate);
   const timescale = 90000;
@@ -157,43 +164,51 @@ export async function renderClip({ canvas, step, render, audio = null, seconds =
   const dt = 1 / fps;
   let ei = 0;
   try {
-    for (let i = 0; i < frames; i++) {
-      if (failure) throw failure;
-      const t = i * dt;
-      if (audio) audio._clock = t;
-      while (ei < events.length && events[ei].at <= t + 1e-9) events[ei++].run();
-      step(dt, t);
-      render();
-      ctx2d.drawImage(canvas, 0, 0);
-      const frame = new VideoFrame(copy, { timestamp: Math.round(t * 1e6), duration: Math.round(dt * 1e6) });
-      venc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
-      frame.close();
-      while (venc.encodeQueueSize > 6 && !failure) await yieldTask();
-      if (i % 15 === 0) {
-        onProgress?.(i / frames * (audio ? 0.85 : 1));
-        await yieldTask();
+    try {
+      for (let i = 0; i < frames; i++) {
+        if (failure) throw failure;
+        checkCancel();
+        const t = i * dt;
+        if (audio) audio._clock = t;
+        while (ei < events.length && events[ei].at <= t + 1e-9) events[ei++].run();
+        step(dt, t);
+        render();
+        ctx2d.drawImage(canvas, 0, 0);
+        const frame = new VideoFrame(copy, { timestamp: Math.round(t * 1e6), duration: Math.round(dt * 1e6) });
+        venc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+        frame.close();
+        while (venc.encodeQueueSize > 6 && !failure && !signal?.aborted) await yieldTask();
+        if (i % 15 === 0) {
+          onProgress?.(i / frames * (audio ? 0.85 : 1));
+          await yieldTask();
+        }
       }
+      await venc.flush();
+    } finally {
+      venc.close();
     }
-    await venc.flush();
-  } finally {
-    venc.close();
-  }
-  if (failure) throw failure;
-  // decode order is output order; presentation times give composition offsets if the encoder reorders
-  const samples = vSamples.map((s, i) => {
-    const dts = i * frameTicks;
-    const pts = Math.round((s.pts / 1e6) * timescale);
-    return { data: s.data, dur: frameTicks, key: s.key, cto: pts - dts };
-  });
+    if (failure) throw failure;
+    checkCancel();
+    // decode order is output order; presentation times give composition offsets if the encoder reorders
+    const samples = vSamples.map((s, i) => {
+      const dts = i * frameTicks;
+      const pts = Math.round((s.pts / 1e6) * timescale);
+      return { data: s.data, dur: frameTicks, key: s.key, cto: pts - dts };
+    });
 
-  let audioTrack = null;
-  if (audio) {
-    onProgress?.(0.88);
-    const buffer = await audio.endOffline();
-    audioTrack = await encodeAac(buffer, seconds);
+    let audioTrack = null;
+    if (audio) {
+      onProgress?.(0.88);
+      const buffer = await audio.endOffline();
+      audioTrack = await encodeAac(buffer, seconds);
+    }
+    onProgress?.(1);
+    return muxMp4({ width, height, timescale, samples, avcC }, audioTrack);
+  } catch (e) {
+    // a failed or cancelled render must not keep the offline audio context: bring the live graph back
+    if (audio?._offline) audio.cancelOffline();
+    throw e;
   }
-  onProgress?.(1);
-  return muxMp4({ width, height, timescale, samples, avcC }, audioTrack);
 }
 
 // Even out loudness between clips: aim for a steady average level, never let peaks clip.

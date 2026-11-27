@@ -229,6 +229,13 @@ export class Ambience {
     return buffer;
   }
 
+  /** Abandon an offline render (the export failed or was cancelled): the live graph comes back. */
+  cancelOffline() {
+    if (!this._offline) return;
+    Object.assign(this, this._live);
+    this._live = null;
+  }
+
   async start() {
     if (!this.ctx) this._build();
     if (this.ctx.state !== 'running') await this.ctx.resume();

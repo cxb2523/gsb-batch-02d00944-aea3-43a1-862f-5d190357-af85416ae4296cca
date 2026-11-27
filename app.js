@@ -136,7 +136,7 @@ function applyStage() {
   fitStage();
   save();
 }
-window.addEventListener('resize', fitStage);
+window.addEventListener('resize', () => { if (!exporting()) fitStage(); });
 
 // ---------------------------------------------------------------- scenes
 let hudState = '';
@@ -251,7 +251,43 @@ const CLIPS = {
   Cove: { seconds: 16, start: { hour: 17.8, weather: 'clear' }, events: [{ at: 1, kind: 'hour', arg: [21.5, 7] }, { at: 9, kind: 'weather', arg: 'storm' }] },
 };
 if (LOCAL?.clips) Object.assign(CLIPS, LOCAL.clips);
-let exporting = false;
+// ---------------------------------------------------------------- export state transactions
+// Every export runs inside a transaction: snapshotExport() pushes the page's output state — scene,
+// stage, output size, pixelSize and the camera view (target, size, zoom, and with them whatever
+// format fit was in effect) — on a stack, and restoreExport() puts it all back, on success, failure
+// or cancel alike. Transactions nest (a kit run wraps single clips and photos), and back-to-back
+// exports in different formats can never leak their framing or pixel density into each other or
+// into the page. While any transaction is open the main loop stops advancing the world, so the
+// offline render never fights the live loop for the camera or the render targets.
+const exportStack = [];
+const exporting = () => exportStack.length > 0;
+let exportAbort = null; // AbortController of the clip render in flight (Escape cancels it)
+function snapshotExport() {
+  exportStack.push({
+    scene: app.scene,
+    stage: app.stage,
+    out: { ...engine.out },
+    pixelSize: engine.look.pixelSize,
+    view: { target: engine.view.target.clone(), size: engine.view.size, zoom: engine.view.zoom, azimuth: engine.view.azimuth, elevation: engine.view.elevation },
+  });
+}
+function restoreExport() {
+  const s = exportStack.pop();
+  if (!s) return;
+  app.stage = s.stage;
+  engine.look.pixelSize = s.pixelSize;
+  engine.setOutput(s.out.w, s.out.h);
+  engine.applyLook();
+  if (app.scene === s.scene) {
+    engine.view.target.copy(s.view.target);
+    Object.assign(engine.view, { size: s.view.size, zoom: s.view.zoom, azimuth: s.view.azimuth, elevation: s.view.elevation });
+  } else {
+    // the export switched scenes: the one now showing gets its own saved 16:9 view, not the export's fit
+    resetView(store.views[app.scene]);
+  }
+  fitStage();
+  save();
+}
 let take = { active: false, t0: 0, events: [], start: null };
 function logTake(kind, arg) {
   if (take.active) take.events.push({ at: env.time - take.t0, kind, arg });
@@ -283,17 +319,18 @@ function scaleOutput(k) {
   };
 }
 
-async function exportClip({ seconds, start, events, name, keep = false, setup }) {
-  if (exporting) return null;
-  exporting = true;
+async function exportClip({ seconds, start, events, name, keep = false, setup, scene }) {
+  if (exporting()) return null;
+  snapshotExport();
+  const abort = (exportAbort = new AbortController());
   document.body.classList.add('recording');
   recEl.classList.add('on');
   const label = recEl.querySelector('span');
-  let restore = null;
+  let unscale = null;
   try {
-    loadScene(app.scene);
+    loadScene(scene ?? app.scene);
     setup?.();
-    restore = scaleOutput(X_SCALE);
+    unscale = scaleOutput(X_SCALE);
     env.setHour(start.hour);
     env.setWeather(start.weather, true);
     env.cycle = !!start.cycle;
@@ -306,17 +343,22 @@ async function exportClip({ seconds, start, events, name, keep = false, setup })
       step: (dt) => { env.update(dt); world?.update?.(env.time, dt, env); audio.update(dt, env); },
       render: () => engine.render(scene3d, env),
       onProgress: (p) => { label.textContent = `rendering ${Math.round(p * 100)}%`; },
+      signal: abort.signal,
     });
     if (!keep) download(blob, `${name}.mp4`);
     toast(`Clip ready: ${seconds.toFixed(1)}s, ${canvas.width}×${canvas.height} at 60 fps, MP4 for X`, 3500);
     return blob;
   } catch (e) {
-    console.error(e);
-    toast('Render failed: ' + e.message, 5000);
+    if (e?.name === 'AbortError') toast('Export cancelled', 3000);
+    else {
+      console.error(e);
+      toast('Render failed: ' + e.message, 5000);
+    }
     return null;
   } finally {
-    restore?.();
-    exporting = false;
+    unscale?.();
+    restoreExport();
+    if (exportAbort === abort) exportAbort = null;
     document.body.classList.remove('recording');
     recEl.classList.remove('on');
     clock.getDelta();
@@ -325,7 +367,8 @@ async function exportClip({ seconds, start, events, name, keep = false, setup })
 // ---------------------------------------------------------------- formats for X
 // 16:9 is the authored frame. Square and portrait render at pixel size 3 (1080 divides cleanly, about the
 // same detail as 16:9 at 4) with the camera fitted to the diorama. fill/fillY: share of the frame width/height
-// the diorama may take, lift: how far above centre it sits (share of the frame height).
+// the diorama may take, lift: how far above centre it sits (share of the frame height). A format without a
+// pixelSize (16:9) uses the look's own — applyFormat always pins one, so formats never inherit each other's.
 const FORMATS = {
   '16x9': { stage: '16:9 · 1920×1080' },
   '1x1': { stage: '1:1 · 1080×1080', pixelSize: 3, fill: 0.88, fillY: 0.86, lift: 0.015 },
@@ -399,6 +442,9 @@ function measureDiorama() {
 
 /** Fits the camera so the diorama fills the current output (square and portrait formats). */
 function fitView(f, key) {
+  // always fit from the saved 16:9 view, never from a previous format's fit: the silhouette
+  // measurement and the density baseline both assume the authored frame
+  resetView(store.views[app.scene]);
   const b = measureDiorama(), o = { ...(FIT[app.scene] || {}), ...(FIT[app.scene]?.[key] || {}) };
   const x0 = o.x ? o.x[0] * b.frameW : b.x0, x1 = o.x ? o.x[1] * b.frameW : b.x1;
   const y0 = o.y ? o.y[0] * b.frameH : b.y0, y1 = o.y ? o.y[1] * b.frameH : b.y1;
@@ -410,37 +456,50 @@ function fitView(f, key) {
   engine.view.target.addScaledVector(right, (x0 + x1) / 2).addScaledVector(up, (y0 + y1) / 2 - (o.lift ?? f.lift) * viewH);
   engine.view.size = viewH;
   engine.view.zoom = 1;
-  // density: art pixels per world unit compared with the authored 16:9 frame (1 = same detail)
-  return { x0, x1, y0, y1, frameW: b.frameW, frameH: b.frameH, viewH, density: engine.low.h / viewH / (270 / b.frameH) };
+  // density: art pixels per world unit compared with the authored 16:9 frame at the look's own
+  // pixel size (1 = same detail) — one baseline, so all three formats measure the same way
+  const basePS = { ...defaultLook(), ...(def?.look || {}), ...(store.looks[app.scene] || {}) }.pixelSize;
+  const baseLow = 1080 / Math.max(1, Math.round(basePS));
+  return { x0, x1, y0, y1, frameW: b.frameW, frameH: b.frameH, viewH, density: engine.low.h / viewH / (baseLow / b.frameH) };
 }
 
 function applyFormat(key) {
   const f = FORMATS[key];
   app.stage = f.stage;
   applyStage();
-  if (f.pixelSize) {
-    engine.look.pixelSize = f.pixelSize;
+  // every format pins the pixel size: square and portrait render at 3, anything else at the look's own
+  const ps = f.pixelSize ?? { ...defaultLook(), ...(def?.look || {}), ...(store.looks[app.scene] || {}) }.pixelSize;
+  if (engine.look.pixelSize !== ps) {
+    engine.look.pixelSize = ps;
     engine.applyLook();
   }
+  // a format without a fit (16:9) shows the authored frame again, not a previous format's fit
+  if (!f.fill) resetView(store.views[app.scene]);
   return f.fill ? fitView(f, key) : null;
 }
 
 /** Renders a scene's hero moment in a format and returns a copy of the frame. */
 function heroPhoto(name, key, adv, scale = 1) {
-  loadScene(name);
-  const fit = applyFormat(key);
-  const restore = scaleOutput(scale);
-  const p = PHOTOS[name] || {};
-  env.setHour(p.hour ?? def.env?.hour ?? 10);
-  env.setWeather(p.weather ?? def.env?.weather ?? 'clear', true);
-  if (p.action != null) world?.actions?.[p.action]?.run(env, audio);
-  window.__pixel.advance(adv ?? p.adv ?? 4);
-  const c = document.createElement('canvas');
-  c.width = canvas.width;
-  c.height = canvas.height;
-  c.getContext('2d').drawImage(canvas, 0, 0);
-  restore();
-  return { canvas: c, fit };
+  snapshotExport();
+  let unscale = null;
+  try {
+    loadScene(name);
+    const fit = applyFormat(key);
+    unscale = scaleOutput(scale);
+    const p = PHOTOS[name] || {};
+    env.setHour(p.hour ?? def.env?.hour ?? 10);
+    env.setWeather(p.weather ?? def.env?.weather ?? 'clear', true);
+    if (p.action != null) world?.actions?.[p.action]?.run(env, audio);
+    window.__pixel.advance(adv ?? p.adv ?? 4);
+    const c = document.createElement('canvas');
+    c.width = canvas.width;
+    c.height = canvas.height;
+    c.getContext('2d').drawImage(canvas, 0, 0);
+    return { canvas: c, fit };
+  } finally {
+    unscale?.();
+    restoreExport();
+  }
 }
 
 const actions = {
@@ -449,7 +508,7 @@ const actions = {
     if (c) exportClip({ ...c, name: `noxe-pixel-${app.scene.toLowerCase()}-${stamp()}` });
   },
   take: async () => {
-    if (exporting) return;
+    if (exporting()) return;
     if (!take.active) {
       const start = { hour: env.hour, weather: env.weather, cycle: env.cycle };
       loadScene(app.scene);
@@ -730,6 +789,7 @@ window.addEventListener('pointerup', () => cursorEl.classList.remove('down'));
 // ---------------------------------------------------------------- camera drag, zoom, clicks
 let drag = null;
 canvas.addEventListener('pointerdown', (e) => {
+  if (exporting()) return; // the offline render owns the camera
   drag = { x: e.clientX, y: e.clientY, az: engine.view.azimuth, el: engine.view.elevation, moved: false };
   canvas.setPointerCapture(e.pointerId);
 });
@@ -752,6 +812,7 @@ canvas.addEventListener('pointerup', (e) => {
 });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (exporting()) return;
   engine.view.size = clamp(engine.view.size * (1 + Math.sign(e.deltaY) * 0.06), 4, 40);
   viewChanged();
 }, { passive: false });
@@ -762,6 +823,11 @@ const SKY_KEYS = { 5: 'clear', 6: 'cloudy', 7: 'rain', 8: 'storm', 9: 'snow', 0:
 window.addEventListener('keydown', (e) => {
   if (e.target.closest?.('input, select, textarea') || e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase();
+  // while an export renders, the offline render owns the camera and the world; Escape cancels it
+  if (exporting()) {
+    if (k === 'escape') exportAbort?.abort();
+    return;
+  }
   if (k === 'h') { app.panel = !app.panel; gui.domElement.style.display = app.panel ? '' : 'none'; fitStage(); save(); }
   else if (k === 'u') { app.hud = !app.hud; syncHud(); }
   else if (k === ' ') { app.paused = !app.paused; e.preventDefault(); }
@@ -784,7 +850,7 @@ window.addEventListener('keydown', (e) => {
 const clock = new THREE.Clock();
 function frame() {
   requestAnimationFrame(frame);
-  if (exporting) return;
+  if (exporting()) return;
   const dt = Math.min(clock.getDelta(), 1 / 20) * (app.paused ? 0 : app.timeScale);
   env.update(dt);
   world?.update?.(env.time, dt, env);
@@ -833,17 +899,15 @@ window.__pixel = {
       }
       for (const f of videos) {
         if (!CLIPS[name]) continue;
-        app.scene = name;
         let fit = null;
-        const blob = await exportClip({ ...CLIPS[name], name, keep: true, setup: () => { fit = applyFormat(f); } });
+        const blob = await exportClip({ ...CLIPS[name], scene: name, name, keep: true, setup: () => { fit = applyFormat(f); } });
         const file = `xkit-${name.toLowerCase()}-video-${f}.mp4`;
         const res = blob ? await fetch('http://localhost:5185/save/' + file, { method: 'POST', body: blob }) : null;
         files.push({ file, status: res?.status ?? 'failed', mb: blob && +(blob.size / 1e6).toFixed(1), density: fit && +fit.density.toFixed(2) });
         onFile?.(files.at(-1));
       }
     }
-    applyFormat('16x9');
-    loadScene(back);
+    if (app.scene !== back) loadScene(back);
     return files;
   },
   // debug: show the canvas at true size (or bigger), centred on output pixel (cx, cy)
