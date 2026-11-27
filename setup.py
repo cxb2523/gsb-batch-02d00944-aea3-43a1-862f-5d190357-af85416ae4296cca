@@ -14,7 +14,7 @@ setup(
     author='Jung Gyu Yoon',
     author_email='yjg30737@gmail.com',
     license='MIT',
-    packages=find_packages(),
+    packages=find_packages(exclude=['tests', 'tests.*']),
     description='PyQt music player widget',
     package_data={'pyqt_music_player_widget.ico': ['pause.svg', 'play.svg', 'stop.svg', 'volume.svg', 'mute.svg']},
     url='https://github.com/nikonru/pyqt-music-player-widget.git',
