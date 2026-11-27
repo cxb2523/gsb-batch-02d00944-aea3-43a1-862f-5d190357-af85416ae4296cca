@@ -1,6 +1,13 @@
 extends Node
 
+# Last values pushed to the info panel. Kept in GDScript so the synchronized
+# state can be verified in tests and stays consistent if pushed again.
+var _synced_variables := {}
+
 func _ready():
+	# Commands must stay invokable while the game is paused (e.g. unpause_game)
+	process_mode = Node.PROCESS_MODE_ALWAYS
+
 	var web_commands = get_node("/root/WebCommands")
 	var category = "CommonWebCommands"
 
@@ -63,9 +70,43 @@ func _ready():
 		"Quits the application"
 	)
 
+	# Show the current engine state in the info panel on startup
+	_sync_state_to_info_panel()
+
+# Pushes the pause and time scale state to the browser info panel through
+# WebToolPlugins. Called after every command that changes either value so
+# that the panel always reflects the actual engine state.
+func _sync_state_to_info_panel() -> void:
+	var paused := get_tree().paused
+	_set_synced_variable("paused", "true" if paused else "false")
+	_set_synced_variable("timeScale", _format_time_scale(Engine.time_scale))
+	_set_synced_variable("gameState", "Paused" if paused else "Running")
+
+func _set_synced_variable(variable_name: String, variable_value: String) -> void:
+	_synced_variables[variable_name] = variable_value
+	WebToolPlugins.set_variable(variable_name, variable_value)
+
+# Test helpers for observing the state that was pushed to the info panel
+func _synced_paused() -> String:
+	return _synced_variables.get("paused", "")
+
+func _synced_time_scale() -> String:
+	return _synced_variables.get("timeScale", "")
+
+func _synced_game_state() -> String:
+	return _synced_variables.get("gameState", "")
+
+func _format_time_scale(scale: float) -> String:
+	# Avoid locale dependent decimal separators and trim trailing noise
+	return str(snapped(scale, 0.0001))
+
 func set_time_scale(scale: float):
+	if not is_finite(scale) or scale < 0.0:
+		push_error("WebCommands: time scale must be a finite, non-negative number, got %s" % str(scale))
+		return
 	Engine.time_scale = scale
 	print("Time scale set to: ", scale)
+	_sync_state_to_info_panel()
 
 func log_memory():
 	var stats = Performance.get_monitor(Performance.MEMORY_STATIC)
@@ -82,15 +123,21 @@ func log_example_message():
 
 func toggle_pause():
 	get_tree().paused = !get_tree().paused
+	# Only the pause flag changes; the user's time scale is intentionally left untouched
 	print("Game pause state: ", "Paused" if get_tree().paused else "Unpaused")
+	_sync_state_to_info_panel()
 
 func pause_game():
 	get_tree().paused = true
 	print("Game paused")
+	_sync_state_to_info_panel()
 
 func unpause_game():
 	get_tree().paused = false
+	# Do NOT reset Engine.time_scale here: resuming must preserve the
+	# time scale the user configured before pausing.
 	print("Game unpaused")
+	_sync_state_to_info_panel()
 
 func quit_game():
 	print("Quitting application...")

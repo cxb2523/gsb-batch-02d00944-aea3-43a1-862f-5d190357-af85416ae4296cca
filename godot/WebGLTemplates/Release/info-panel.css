@@ -1,0 +1,27 @@
+/* Minimal styles for the info panel rendered by web-tool-plugins.js */
+#infoPanel {
+  z-index: 10;
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 8px;
+  font-family: "Lucida Console", "Courier New", monospace;
+  font-size: 13px;
+  text-align: left;
+  color: black;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+#infoPanel h3 {
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+#infoPanel .paused {
+  color: #b00020;
+  font-weight: bold;
+}
+
+#infoPanel .running {
+  color: #0a7f2e;
+}

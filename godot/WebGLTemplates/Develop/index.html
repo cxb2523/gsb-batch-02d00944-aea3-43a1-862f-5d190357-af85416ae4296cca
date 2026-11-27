@@ -138,8 +138,8 @@
       loadingBar.style.width = (100 * current/total) + "%";
     }
 
-    window.godotFunctions = {};
-    window.externalator = {
+    window.godotFunctions = window.godotFunctions || {};
+    window.externalator = window.externalator || {
         addGodotFunction: (n,f) => {
             window.godotFunctions[n] = f;
         }
@@ -150,7 +150,9 @@
     engine.startGame({ canvas: canvas, onProgress: onProgress })
       .then(() => {
         console.log('Engine has started!');
-        WebToolPlugins._AddTimeTrackingEvent('Start');
+        if (typeof WebToolPlugins !== 'undefined') {
+          WebToolPlugins._AddTimeTrackingEvent('Start');
+        }
         loadingContainer.classList.add("finished");
       })
       .catch(error => {

@@ -71,6 +71,9 @@ function initializeDebugConsole() {
 }
 
 function runCommand(...command) {
+  if (typeof godotFunctions === 'undefined' || typeof godotFunctions.runCommand !== 'function') {
+    throw new Error('runCommand is not available yet - wait for the engine to finish starting');
+  }
   godotFunctions.runCommand(...command);
 }
 

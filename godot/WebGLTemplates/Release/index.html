@@ -4,6 +4,7 @@
 <head>
   <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="info-panel.css">
   <title>$GODOT_PROJECT_NAME</title>
   <style>
     * {
@@ -120,6 +121,7 @@
     </div>
   </div>
   <script src="$GODOT_URL"></script>
+  <script src="./web-tool-plugins.js"></script>
   <script>
 
     var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
@@ -136,6 +138,25 @@
     function onProgress(current, total) {
       loadingBar.style.width = (100 *current/total) + "%";
     }
+
+    // Bridge for godot web commands. The Develop template provides the
+    // externalator interface with the same contract; defining it here as well
+    // lets godotFunctions.runCommand(...) work in Release builds too.
+    window.godotFunctions = {};
+    window.externalator = {
+        addGodotFunction: (name, callback) => {
+            window.godotFunctions[name] = callback;
+        }
+    };
+
+    // Convenience wrapper so commands can be called as runCommand("help")
+    // directly from the browser console, mirroring the Develop template.
+    window.runCommand = function(...command) {
+        if (typeof window.godotFunctions.runCommand !== 'function') {
+            throw new Error('runCommand is not available yet - wait for the engine to finish starting');
+        }
+        return window.godotFunctions.runCommand(...command);
+    };
 
     var engine = new Engine($GODOT_CONFIG);
     // Start the engine
