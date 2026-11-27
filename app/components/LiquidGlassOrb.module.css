@@ -257,6 +257,13 @@
   opacity: 1;
 }
 
+/* A lost (or never-created) WebGL context marks the canvas "fallback": hide
+ * the blank surface so the CSS glass sphere underneath carries the visual
+ * until webglcontextrestored flips the marker back to "true". */
+.canvas[data-ready="fallback"] {
+  opacity: 0;
+}
+
 .specular {
   z-index: 4;
   background:

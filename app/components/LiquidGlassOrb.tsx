@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import RadiatingOrbField, { ORB_EMISSION_INTERVAL_SECONDS } from "./RadiatingOrbField";
+import { createEntryLifecycle, type EntryLifecycle } from "./orbEntryLifecycle";
 import styles from "./LiquidGlassOrb.module.css";
 
 type RendererState = {
@@ -29,6 +30,8 @@ type OrbRenderer = {
   setReducedMotion: (reduced: boolean) => void;
   setState: (next: Partial<RendererState>) => void;
 };
+
+type RendererStatus = "webgl" | "fallback";
 
 type LiquidGlassOrbProps = {
   onEntryChange?: (entered: boolean) => void;
@@ -759,9 +762,157 @@ function compileShader(
   return shader;
 }
 
+type OrbGpuResources = {
+  vertex: WebGLShader;
+  fragment: WebGLShader;
+  program: WebGLProgram;
+  buffer: WebGLBuffer;
+  sceneTexture: WebGLTexture;
+  position: number;
+  resolution: WebGLUniformLocation;
+  time: WebGLUniformLocation;
+  progress: WebGLUniformLocation;
+  velocity: WebGLUniformLocation;
+  activity: WebGLUniformLocation;
+  pointer: WebGLUniformLocation;
+  dragOrigin: WebGLUniformLocation;
+  dragOffset: WebGLUniformLocation;
+  sceneTextureUniform: WebGLUniformLocation;
+  sceneResolution: WebGLUniformLocation;
+  sceneBounds: WebGLUniformLocation;
+  sceneReady: WebGLUniformLocation;
+};
+
+function buildOrbGpuResources(gl: WebGL2RenderingContext): OrbGpuResources {
+  const vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+  const program = gl.createProgram();
+  if (!program) throw new Error("Unable to create the liquid glass program.");
+
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(program) ?? "Unable to link the shader.");
+  }
+
+  const position = gl.getAttribLocation(program, "a_position");
+  const resolution = gl.getUniformLocation(program, "u_resolution");
+  const time = gl.getUniformLocation(program, "u_time");
+  const progress = gl.getUniformLocation(program, "u_progress");
+  const velocity = gl.getUniformLocation(program, "u_velocity");
+  const activity = gl.getUniformLocation(program, "u_activity");
+  const pointer = gl.getUniformLocation(program, "u_pointer");
+  const dragOrigin = gl.getUniformLocation(program, "u_dragOrigin");
+  const dragOffset = gl.getUniformLocation(program, "u_dragOffset");
+  const sceneTextureUniform = gl.getUniformLocation(program, "u_sceneTexture");
+  const sceneResolution = gl.getUniformLocation(program, "u_sceneResolution");
+  const sceneBounds = gl.getUniformLocation(program, "u_sceneBounds");
+  const sceneReady = gl.getUniformLocation(program, "u_sceneReady");
+
+  if (
+    position < 0 ||
+    resolution === null ||
+    time === null ||
+    progress === null ||
+    velocity === null ||
+    activity === null ||
+    pointer === null ||
+    dragOrigin === null ||
+    dragOffset === null ||
+    sceneTextureUniform === null ||
+    sceneResolution === null ||
+    sceneBounds === null ||
+    sceneReady === null
+  ) {
+    throw new Error("The liquid glass shader is missing a required uniform.");
+  }
+
+  const buffer = gl.createBuffer();
+  if (!buffer) throw new Error("Unable to create the liquid glass geometry.");
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    gl.STATIC_DRAW,
+  );
+  gl.useProgram(program);
+  gl.enableVertexAttribArray(position);
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  gl.disable(gl.DEPTH_TEST);
+  // This pass writes the whole transparent target in one draw. Blending it
+  // into an empty buffer would premultiply the RGB once here and a second
+  // time in the browser compositor, creating the dirty grey/black fringe.
+  gl.disable(gl.BLEND);
+
+  const sceneTexture = gl.createTexture();
+  if (!sceneTexture) throw new Error("Unable to create the glass scene texture.");
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([255, 255, 255, 0]),
+  );
+
+  // UNPACK_FLIP_Y is context state, not per-upload state. Set once.
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+  return {
+    vertex,
+    fragment,
+    program,
+    buffer,
+    sceneTexture,
+    position,
+    resolution,
+    time,
+    progress,
+    velocity,
+    activity,
+    pointer,
+    dragOrigin,
+    dragOffset,
+    sceneTextureUniform,
+    sceneResolution,
+    sceneBounds,
+    sceneReady,
+  };
+}
+
+function releaseOrbGpuResources(gl: WebGL2RenderingContext, gpu: OrbGpuResources | null) {
+  if (!gpu) return;
+  gl.deleteTexture(gpu.sceneTexture);
+  gl.deleteBuffer(gpu.buffer);
+  gl.deleteProgram(gpu.program);
+  gl.deleteShader(gpu.vertex);
+  gl.deleteShader(gpu.fragment);
+}
+
+// Debug handle exposed on the canvas so a real browser session can exercise
+// context loss/restore from DevTools without extra UI:
+//   canvas.__orbLifecycle.simulateContextLoss()
+//   canvas.__orbLifecycle.simulateContextRestore()
+type OrbDebugLifecycle = {
+  simulateContextLoss: () => void;
+  simulateContextRestore: () => void;
+};
+
 function createOrbRenderer(
   canvas: HTMLCanvasElement,
   sceneCanvasRef: RefObject<HTMLCanvasElement | null>,
+  onStatusChange: (status: RendererStatus) => void,
 ): OrbRenderer | null {
   const gl = canvas.getContext("webgl2", {
     alpha: true,
@@ -778,351 +929,327 @@ function createOrbRenderer(
 
   if (!gl) return null;
 
-  let vertex: WebGLShader | null = null;
-  let fragment: WebGLShader | null = null;
-  let program: WebGLProgram | null = null;
-  let buffer: WebGLBuffer | null = null;
-  let sceneTexture: WebGLTexture | null = null;
+  let gpu: OrbGpuResources | null = null;
+  let state: RendererState = {
+    progress: 0,
+    velocity: 0,
+    activity: 0,
+    pointerX: 0,
+    pointerY: 0,
+    dragOriginX: 0,
+    dragOriginY: 0,
+    dragOffsetX: 0,
+    dragOffsetY: 0,
+  };
+  let reducedMotion = false;
+  let destroyed = false;
+  // While the GL context is lost, every GL call is a no-op error and rAF must
+  // stay stopped; the CSS fallback sphere carries the visual instead.
+  let contextLost = false;
+  let frame: number | null = null;
+  const startedAt = performance.now();
 
-  try {
-    vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-    fragment = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-    program = gl.createProgram();
-    if (!program) throw new Error("Unable to create the liquid glass program.");
+  // Cached CSS size, maintained by ResizeObserver. The previous loop called
+  // getBoundingClientRect() every frame (a forced sync layout on the hot
+  // path) and reallocated the backing store mid-animation whenever the orb
+  // scaled. Now the loop reads cached values and only reallocates when the
+  // rounded size actually changes.
+  let cssWidth = canvas.clientWidth || 1;
+  let cssHeight = canvas.clientHeight || 1;
 
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program) ?? "Unable to link the shader.");
-    }
+  // The environment texture is a full-canvas CPU->GPU upload. The previous
+  // loop re-uploaded it at 60fps plus two getBoundingClientRect() calls per
+  // frame. The lens integrates the env over a broad footprint, so a 30Hz
+  // refresh is visually identical while halving upload + layout cost.
+  let uploadTick = 0;
+  let lastSceneW = 0;
+  let lastSceneH = 0;
+  let sceneIsReady = false;
+  let inViewport = true;
+  let staticRendered = false;
 
-    const position = gl.getAttribLocation(program, "a_position");
-    const resolution = gl.getUniformLocation(program, "u_resolution");
-    const time = gl.getUniformLocation(program, "u_time");
-    const progress = gl.getUniformLocation(program, "u_progress");
-    const velocity = gl.getUniformLocation(program, "u_velocity");
-    const activity = gl.getUniformLocation(program, "u_activity");
-    const pointer = gl.getUniformLocation(program, "u_pointer");
-    const dragOrigin = gl.getUniformLocation(program, "u_dragOrigin");
-    const dragOffset = gl.getUniformLocation(program, "u_dragOffset");
-    const sceneTextureUniform = gl.getUniformLocation(program, "u_sceneTexture");
-    const sceneResolution = gl.getUniformLocation(program, "u_sceneResolution");
-    const sceneBounds = gl.getUniformLocation(program, "u_sceneBounds");
-    const sceneReady = gl.getUniformLocation(program, "u_sceneReady");
-
-    if (
-      position < 0 ||
-      resolution === null ||
-      time === null ||
-      progress === null ||
-      velocity === null ||
-      activity === null ||
-      pointer === null ||
-      dragOrigin === null ||
-      dragOffset === null ||
-      sceneTextureUniform === null ||
-      sceneResolution === null ||
-      sceneBounds === null ||
-      sceneReady === null
-    ) {
-      throw new Error("The liquid glass shader is missing a required uniform.");
-    }
-
-    buffer = gl.createBuffer();
-    if (!buffer) throw new Error("Unable to create the liquid glass geometry.");
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 3, -1, -1, 3]),
-      gl.STATIC_DRAW,
-    );
-    gl.useProgram(program);
-    gl.enableVertexAttribArray(position);
-    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-    gl.disable(gl.DEPTH_TEST);
-    // This pass writes the whole transparent target in one draw. Blending it
-    // into an empty buffer would premultiply the RGB once here and a second
-    // time in the browser compositor, creating the dirty grey/black fringe.
-    gl.disable(gl.BLEND);
-
-    sceneTexture = gl.createTexture();
-    if (!sceneTexture) throw new Error("Unable to create the glass scene texture.");
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      1,
-      1,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      new Uint8Array([255, 255, 255, 0]),
-    );
-
-    // UNPACK_FLIP_Y is context state, not per-upload state. Set once.
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-
-    let state: RendererState = {
-      progress: 0,
-      velocity: 0,
-      activity: 0,
-      pointerX: 0,
-      pointerY: 0,
-      dragOriginX: 0,
-      dragOriginY: 0,
-      dragOffsetX: 0,
-      dragOffsetY: 0,
-    };
-    let reducedMotion = false;
-    let destroyed = false;
-    let frame: number | null = null;
-    const startedAt = performance.now();
-
-    // Cached CSS size, maintained by ResizeObserver. The previous loop called
-    // getBoundingClientRect() every frame (a forced sync layout on the hot
-    // path) and reallocated the backing store mid-animation whenever the orb
-    // scaled. Now the loop reads cached values and only reallocates when the
-    // rounded size actually changes.
-    let cssWidth = canvas.clientWidth || 1;
-    let cssHeight = canvas.clientHeight || 1;
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver((entries) => {
-        const box = entries[0]?.contentRect;
-        if (!box) return;
-        if (box.width > 0) cssWidth = box.width;
-        if (box.height > 0) cssHeight = box.height;
-      });
-      resizeObserver.observe(canvas);
-    }
-
-    // The environment texture is a full-canvas CPU->GPU upload. The previous
-    // loop re-uploaded it at 60fps plus two getBoundingClientRect() calls per
-    // frame. The lens integrates the env over a broad footprint, so a 30Hz
-    // refresh is visually identical while halving upload + layout cost.
-    let uploadTick = 0;
-    let lastSceneW = 0;
-    let lastSceneH = 0;
-    let sceneIsReady = false;
-    let inViewport = true;
-    let staticRendered = false;
-    let intersectionObserver: IntersectionObserver | null = null;
-
-    const syncSceneUniforms = () => {
-      const sceneCanvas = sceneCanvasRef.current;
-      if (
-        sceneCanvas
-        && sceneCanvas.dataset.ready === "true"
-        && sceneCanvas.width > 1
-        && sceneCanvas.height > 1
-      ) {
-        const sceneRect = sceneCanvas.getBoundingClientRect();
-        const orbRect = canvas.getBoundingClientRect();
-        if (sceneRect.width <= 0 || sceneRect.height <= 0 || orbRect.width <= 0) {
-          return;
-        }
-        const scenePixelRatio = sceneCanvas.width / sceneRect.width;
-        // Give the hero a broad optical neighborhood. Its lower limb should
-        // be able to gather the nearby bouquet, not just the empty pixels
-        // immediately beneath the orb.
-        const sceneBoundsWidth = orbRect.width * 2.55 * scenePixelRatio;
-        const sceneBoundsHeight = orbRect.height * 3.10 * scenePixelRatio;
-        const orbCenterX = (orbRect.left - sceneRect.left + orbRect.width * 0.5)
-          * scenePixelRatio;
-        const orbCenterY = (orbRect.top - sceneRect.top + orbRect.height * 0.5)
-          * scenePixelRatio;
-        // The field canvas already uses the browser's top-left image space;
-        // leave it unflipped so the hero's lower limb samples the bouquet
-        // above it instead of the empty page below.
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          sceneCanvas,
-        );
-        gl.uniform2f(sceneResolution, sceneCanvas.width, sceneCanvas.height);
-        gl.uniform4f(
-          sceneBounds,
-          orbCenterX - sceneBoundsWidth * 0.5,
-          orbCenterY - sceneBoundsHeight * 0.5,
-          sceneBoundsWidth,
-          sceneBoundsHeight,
-        );
-        gl.uniform1f(sceneReady, 1);
-        lastSceneW = sceneCanvas.width;
-        lastSceneH = sceneCanvas.height;
-        sceneIsReady = true;
-      } else if (!sceneIsReady) {
-        // Uniforms persist on the program, so the fallback only needs to be
-        // written once until a real scene arrives.
-        gl.uniform2f(sceneResolution, 1, 1);
-        gl.uniform4f(sceneBounds, 0, 0, 1, 1);
-        gl.uniform1f(sceneReady, 0);
-      }
-    };
-
-    const drawFrame = (now: number) => {
-      if (!program) return;
-      // The hero is smooth gradients + analytic edges: capping the backing
-      // store at CSS pixels (DPR 1) quarters fragment work vs DPR 2 with no
-      // perceptible change to the glass.
-      const pixelRatio = 1;
-      const width = Math.max(1, Math.round(cssWidth * pixelRatio));
-      const height = Math.max(1, Math.round(cssHeight * pixelRatio));
-
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
-
-      gl.viewport(0, 0, width, height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
-      gl.uniform2f(resolution, width, height);
-      gl.uniform1f(time, reducedMotion ? 0 : (now - startedAt) / 1000);
-      gl.uniform1f(progress, state.progress);
-      gl.uniform1f(velocity, state.velocity);
-      gl.uniform1f(activity, state.activity);
-      gl.uniform2f(pointer, state.pointerX, state.pointerY);
-      gl.uniform2f(dragOrigin, state.dragOriginX, state.dragOriginY);
-      gl.uniform2f(dragOffset, state.dragOffsetX, state.dragOffsetY);
-
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
-      gl.uniform1i(sceneTextureUniform, 0);
-      uploadTick += 1;
-      const sceneCanvas = sceneCanvasRef.current;
-      const sceneSizeChanged = !!sceneCanvas
-        && (sceneCanvas.width !== lastSceneW || sceneCanvas.height !== lastSceneH);
-      if (uploadTick % 2 === 0 || sceneSizeChanged || !sceneIsReady) {
-        syncSceneUniforms();
-      }
-
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    };
-
-    const stopLoop = () => {
-      if (frame !== null) {
-        cancelAnimationFrame(frame);
-        frame = null;
-      }
-    };
-
-    const render = (now: number) => {
+  const stopLoop = () => {
+    if (frame !== null) {
+      cancelAnimationFrame(frame);
       frame = null;
-      if (destroyed || !program || !inViewport) return;
-      if (reducedMotion) {
-        // A frozen clock means every frame is identical: render once per
-        // state change instead of burning 60fps redrawing a still image.
-        if (staticRendered) return;
-        staticRendered = true;
-        drawFrame(now);
+    }
+  };
+
+  const syncSceneUniforms = () => {
+    if (destroyed || contextLost || !gpu) return;
+    const sceneCanvas = sceneCanvasRef.current;
+    if (
+      sceneCanvas
+      && sceneCanvas.dataset.ready === "true"
+      && sceneCanvas.width > 1
+      && sceneCanvas.height > 1
+    ) {
+      const sceneRect = sceneCanvas.getBoundingClientRect();
+      const orbRect = canvas.getBoundingClientRect();
+      if (sceneRect.width <= 0 || sceneRect.height <= 0 || orbRect.width <= 0) {
         return;
       }
-      drawFrame(now);
-      frame = requestAnimationFrame(render);
-    };
-
-    const ensureLoop = () => {
-      if (destroyed || frame !== null || !inViewport) return;
-      frame = requestAnimationFrame(render);
-    };
-
-    const handleVisibility = () => {
-      if (document.hidden) {
-        stopLoop();
-      } else {
-        if (reducedMotion) staticRendered = false;
-        ensureLoop();
-      }
-    };
-
-    if (typeof IntersectionObserver !== "undefined") {
-      intersectionObserver = new IntersectionObserver(
-        (entries) => {
-          inViewport = entries[0]?.isIntersecting ?? true;
-          if (inViewport) {
-            if (reducedMotion) staticRendered = false;
-            ensureLoop();
-          } else {
-            stopLoop();
-          }
-        },
-        { threshold: 0 },
+      const scenePixelRatio = sceneCanvas.width / sceneRect.width;
+      // Give the hero a broad optical neighborhood. Its lower limb should
+      // be able to gather the nearby bouquet, not just the empty pixels
+      // immediately beneath the orb.
+      const sceneBoundsWidth = orbRect.width * 2.55 * scenePixelRatio;
+      const sceneBoundsHeight = orbRect.height * 3.10 * scenePixelRatio;
+      const orbCenterX = (orbRect.left - sceneRect.left + orbRect.width * 0.5)
+        * scenePixelRatio;
+      const orbCenterY = (orbRect.top - sceneRect.top + orbRect.height * 0.5)
+        * scenePixelRatio;
+      // The field canvas already uses the browser's top-left image space;
+      // leave it unflipped so the hero's lower limb samples the bouquet
+      // above it instead of the empty page below.
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        sceneCanvas,
       );
-      intersectionObserver.observe(canvas);
+      gl.uniform2f(gpu.sceneResolution, sceneCanvas.width, sceneCanvas.height);
+      gl.uniform4f(
+        gpu.sceneBounds,
+        orbCenterX - sceneBoundsWidth * 0.5,
+        orbCenterY - sceneBoundsHeight * 0.5,
+        sceneBoundsWidth,
+        sceneBoundsHeight,
+      );
+      gl.uniform1f(gpu.sceneReady, 1);
+      lastSceneW = sceneCanvas.width;
+      lastSceneH = sceneCanvas.height;
+      sceneIsReady = true;
+    } else if (!sceneIsReady) {
+      // Uniforms persist on the program, so the fallback only needs to be
+      // written once until a real scene arrives.
+      gl.uniform2f(gpu.sceneResolution, 1, 1);
+      gl.uniform4f(gpu.sceneBounds, 0, 0, 1, 1);
+      gl.uniform1f(gpu.sceneReady, 0);
     }
-    document.addEventListener("visibilitychange", handleVisibility);
+  };
 
+  const drawFrame = (now: number) => {
+    if (destroyed || contextLost || !gpu) return;
+    // The hero is smooth gradients + analytic edges: capping the backing
+    // store at CSS pixels (DPR 1) quarters fragment work vs DPR 2 with no
+    // perceptible change to the glass.
+    const pixelRatio = 1;
+    const width = Math.max(1, Math.round(cssWidth * pixelRatio));
+    const height = Math.max(1, Math.round(cssHeight * pixelRatio));
+
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(gpu.program);
+    gl.uniform2f(gpu.resolution, width, height);
+    gl.uniform1f(gpu.time, reducedMotion ? 0 : (now - startedAt) / 1000);
+    gl.uniform1f(gpu.progress, state.progress);
+    gl.uniform1f(gpu.velocity, state.velocity);
+    gl.uniform1f(gpu.activity, state.activity);
+    gl.uniform2f(gpu.pointer, state.pointerX, state.pointerY);
+    gl.uniform2f(gpu.dragOrigin, state.dragOriginX, state.dragOriginY);
+    gl.uniform2f(gpu.dragOffset, state.dragOffsetX, state.dragOffsetY);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.sceneTexture);
+    gl.uniform1i(gpu.sceneTextureUniform, 0);
+    uploadTick += 1;
+    const sceneCanvas = sceneCanvasRef.current;
+    const sceneSizeChanged = !!sceneCanvas
+      && (sceneCanvas.width !== lastSceneW || sceneCanvas.height !== lastSceneH);
+    if (uploadTick % 2 === 0 || sceneSizeChanged || !sceneIsReady) {
+      syncSceneUniforms();
+    }
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+
+  const render = (now: number) => {
+    frame = null;
+    if (destroyed || contextLost || !gpu || !inViewport) return;
+    if (reducedMotion) {
+      // A frozen clock means every frame is identical: render once per
+      // state change instead of burning 60fps redrawing a still image.
+      if (staticRendered) return;
+      staticRendered = true;
+      drawFrame(now);
+      return;
+    }
+    drawFrame(now);
     frame = requestAnimationFrame(render);
+  };
 
-    return {
-      destroy() {
-        if (destroyed) return;
-        destroyed = true;
-        stopLoop();
-        document.removeEventListener("visibilitychange", handleVisibility);
-        intersectionObserver?.disconnect();
-        resizeObserver?.disconnect();
-        if (sceneTexture) gl.deleteTexture(sceneTexture);
-        if (buffer) gl.deleteBuffer(buffer);
-        if (program) gl.deleteProgram(program);
-        if (vertex) gl.deleteShader(vertex);
-        if (fragment) gl.deleteShader(fragment);
-      },
-      setReducedMotion(reduced) {
-        if (reduced === reducedMotion) return;
-        reducedMotion = reduced;
-        // Switching modes needs one frame to (freeze | resume) the clock.
-        staticRendered = false;
-        if (reduced) {
-          stopLoop();
+  const ensureLoop = () => {
+    if (destroyed || contextLost || !gpu || frame !== null || !inViewport) return;
+    frame = requestAnimationFrame(render);
+  };
+
+  const handleVisibility = () => {
+    if (document.hidden) {
+      stopLoop();
+    } else {
+      if (reducedMotion) staticRendered = false;
+      ensureLoop();
+    }
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      if (!box) return;
+      if (box.width > 0) cssWidth = box.width;
+      if (box.height > 0) cssHeight = box.height;
+    });
+    resizeObserver.observe(canvas);
+  }
+
+  let intersectionObserver: IntersectionObserver | null = null;
+  if (typeof IntersectionObserver !== "undefined") {
+    intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        inViewport = entries[0]?.isIntersecting ?? true;
+        if (inViewport) {
+          if (reducedMotion) staticRendered = false;
           ensureLoop();
         } else {
-          ensureLoop();
+          stopLoop();
         }
       },
-      setState(next) {
-        state = {
-          ...state,
-          ...next,
-          progress: clamp(next.progress ?? state.progress, 0, 1),
-          velocity: clamp(next.velocity ?? state.velocity, -1, 1),
-          activity: clamp(next.activity ?? state.activity, 0, 1),
-          pointerX: clamp(next.pointerX ?? state.pointerX, -1, 1),
-          pointerY: clamp(next.pointerY ?? state.pointerY, -1, 1),
-          dragOriginX: clamp(next.dragOriginX ?? state.dragOriginX, -1, 1),
-          dragOriginY: clamp(next.dragOriginY ?? state.dragOriginY, -1, 1),
-          dragOffsetX: clamp(next.dragOffsetX ?? state.dragOffsetX, -1, 1),
-          dragOffsetY: clamp(next.dragOffsetY ?? state.dragOffsetY, -1, 1),
-        };
-        if (reducedMotion) {
-          // The static frame depends on state: re-render exactly once.
-          staticRendered = false;
-          ensureLoop();
-        }
-      },
-    };
+      { threshold: 0 },
+    );
+    intersectionObserver.observe(canvas);
+  }
+  document.addEventListener("visibilitychange", handleVisibility);
+
+  // webglcontextlost: stop touching GL, cancel the render loop and expose the
+  // CSS fallback sphere so the hero never sits on a blank canvas. The event
+  // must be default-prevented for a later webglcontextrestored to be allowed.
+  const handleContextLost = (event: Event) => {
+    event.preventDefault();
+    if (destroyed) return;
+    contextLost = true;
+    stopLoop();
+    // All GPU resources are implicitly invalid once the context is gone.
+    gpu = null;
+    sceneIsReady = false;
+    staticRendered = false;
+    canvas.dataset.ready = "fallback";
+    onStatusChange("fallback");
+  };
+
+  // webglcontextrestored: rebuild every texture/buffer/program from scratch
+  // and resume the loop, replaying the latest state so the orb reappears at
+  // its current progress rather than resetting to the resting frame.
+  const handleContextRestored = () => {
+    if (destroyed || !contextLost) return;
+    try {
+      gpu = buildOrbGpuResources(gl);
+    } catch (error) {
+      gpu = null;
+      console.warn("Liquid glass WebGL resources could not be restored.", error);
+      canvas.dataset.ready = "fallback";
+      onStatusChange("fallback");
+      return;
+    }
+    contextLost = false;
+    lastSceneW = 0;
+    lastSceneH = 0;
+    staticRendered = false;
+    canvas.dataset.ready = "true";
+    onStatusChange("webgl");
+    ensureLoop();
+  };
+
+  canvas.addEventListener("webglcontextlost", handleContextLost);
+  canvas.addEventListener("webglcontextrestored", handleContextRestored);
+
+  try {
+    gpu = buildOrbGpuResources(gl);
   } catch (error) {
-    if (sceneTexture) gl.deleteTexture(sceneTexture);
-    if (buffer) gl.deleteBuffer(buffer);
-    if (program) gl.deleteProgram(program);
-    if (vertex) gl.deleteShader(vertex);
-    if (fragment) gl.deleteShader(fragment);
+    releaseOrbGpuResources(gl, gpu);
+    gpu = null;
+    canvas.removeEventListener("webglcontextlost", handleContextLost);
+    canvas.removeEventListener("webglcontextrestored", handleContextRestored);
+    document.removeEventListener("visibilitychange", handleVisibility);
+    intersectionObserver?.disconnect();
+    resizeObserver?.disconnect();
     console.warn("Liquid glass WebGL renderer unavailable.", error);
     return null;
   }
+
+  canvas.dataset.ready = "true";
+  frame = requestAnimationFrame(render);
+
+  const loseContextExtension = gl.getExtension("WEBGL_lose_context");
+  const debugLifecycle: OrbDebugLifecycle = {
+    simulateContextLoss: () => loseContextExtension?.loseContext(),
+    simulateContextRestore: () => loseContextExtension?.restoreContext(),
+  };
+  // The cast stays local to this debug hook; the canvas keeps its real type.
+  (canvas as HTMLCanvasElement & { __orbLifecycle?: OrbDebugLifecycle }).__orbLifecycle =
+    debugLifecycle;
+
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      contextLost = false;
+      stopLoop();
+      canvas.removeEventListener("webglcontextlost", handleContextLost);
+      canvas.removeEventListener("webglcontextrestored", handleContextRestored);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
+      // Only release explicitly while the context is alive: after a context
+      // loss the browser already owns the teardown, and deleting stale
+      // objects would just raise GL errors.
+      if (gpu) releaseOrbGpuResources(gl, gpu);
+      gpu = null;
+      delete (canvas as HTMLCanvasElement & { __orbLifecycle?: OrbDebugLifecycle })
+        .__orbLifecycle;
+    },
+    setReducedMotion(reduced) {
+      // Post-destroy calls must never schedule a frame or touch React. The
+      // preference is still recorded while the context is lost, so a restored
+      // context resumes in the correct mode; ensureLoop self-guards on loss.
+      if (destroyed || reduced === reducedMotion) return;
+      reducedMotion = reduced;
+      // Switching modes needs one frame to (freeze | resume) the clock.
+      staticRendered = false;
+      ensureLoop();
+    },
+    setState(next) {
+      if (destroyed) return;
+      state = {
+        ...state,
+        ...next,
+        progress: clamp(next.progress ?? state.progress, 0, 1),
+        velocity: clamp(next.velocity ?? state.velocity, -1, 1),
+        activity: clamp(next.activity ?? state.activity, 0, 1),
+        pointerX: clamp(next.pointerX ?? state.pointerX, -1, 1),
+        pointerY: clamp(next.pointerY ?? state.pointerY, -1, 1),
+        dragOriginX: clamp(next.dragOriginX ?? state.dragOriginX, -1, 1),
+        dragOriginY: clamp(next.dragOriginY ?? state.dragOriginY, -1, 1),
+        dragOffsetX: clamp(next.dragOffsetX ?? state.dragOffsetX, -1, 1),
+        dragOffsetY: clamp(next.dragOffsetY ?? state.dragOffsetY, -1, 1),
+      };
+      if (contextLost) return;
+      if (reducedMotion) {
+        // The static frame depends on state: re-render exactly once.
+        staticRendered = false;
+        ensureLoop();
+      }
+    },
+  };
 }
 
 export default function LiquidGlassOrb({
@@ -1149,9 +1276,14 @@ export default function LiquidGlassOrb({
   const velocityRef = useRef(0);
   const lastCenterRef = useRef({ x: 0, y: 0 });
   const snapFrameRef = useRef<number | null>(null);
-  const entrySequenceTimerRef = useRef<number | null>(null);
+  const snapTokenRef = useRef(0);
+  const entryLifecycleRef = useRef<EntryLifecycle | null>(null);
   const reducedMotionRef = useRef(false);
   const anchoredRef = useRef(false);
+  // Once true every async callback (entry timer, snap frame, glow report,
+  // renderer status) is required to short-circuit so unmount can never cause
+  // a setState or a draw on a torn-down renderer.
+  const disposedRef = useRef(false);
   const dragRef = useRef({
     pointerId: -1,
     startPointerX: 0,
@@ -1163,15 +1295,22 @@ export default function LiquidGlassOrb({
   const [anchored, setAnchored] = useState(false);
   const [radiating, setRadiating] = useState(false);
 
+  const commitEntryMaterial = useCallback(() => {
+    if (disposedRef.current) return;
+    rendererRef.current?.setState({ progress: 1 });
+    orbRef.current?.setAttribute("data-material-progress", "1.0000");
+    onEntryChange?.(true);
+  }, [onEntryChange]);
+
   const cancelEntrySequence = useCallback(() => {
-    if (entrySequenceTimerRef.current !== null) {
-      window.clearTimeout(entrySequenceTimerRef.current);
-      entrySequenceTimerRef.current = null;
-    }
+    entryLifecycleRef.current?.cancelEntry();
   }, []);
 
+  // First-glow entry point (also used directly under reduced motion). The
+  // lifecycle makes this idempotent while a delay is pending and mutually
+  // exclusive with a running snap.
   const startEntrySequence = useCallback(() => {
-    cancelEntrySequence();
+    if (disposedRef.current) return;
 
     if (reducedMotionRef.current) {
       rendererRef.current?.setState({ progress: 1 });
@@ -1180,16 +1319,8 @@ export default function LiquidGlassOrb({
       return;
     }
 
-    // The field is already emitting when this timer starts. Keeping the
-    // material below the shader's entered threshold until now prevents the
-    // settle animation from revealing refractions before the first emission.
-    entrySequenceTimerRef.current = window.setTimeout(() => {
-      entrySequenceTimerRef.current = null;
-      rendererRef.current?.setState({ progress: 1 });
-      orbRef.current?.setAttribute("data-material-progress", "1.0000");
-      onEntryChange?.(true);
-    }, ENTRY_REFRACTION_DELAY_MS);
-  }, [cancelEntrySequence, onEntryChange]);
+    entryLifecycleRef.current?.scheduleEntry();
+  }, [onEntryChange]);
 
   const commitOrb = useCallback(
     (
@@ -1305,6 +1436,7 @@ export default function LiquidGlassOrb({
   );
 
   const cancelSnap = useCallback(() => {
+    entryLifecycleRef.current?.cancelSnap();
     if (snapFrameRef.current !== null) {
       cancelAnimationFrame(snapFrameRef.current);
       snapFrameRef.current = null;
@@ -1314,7 +1446,17 @@ export default function LiquidGlassOrb({
 
   const snapTo = useCallback(
     (nextAnchored: boolean) => {
-      cancelSnap();
+      if (disposedRef.current) return;
+      const lifecycle = entryLifecycleRef.current;
+      // Open a fresh gesture generation: any pending entry delay and every
+      // rAF frame from a previous snap are now stale.
+      const snapToken = lifecycle ? lifecycle.beginSnap() : snapTokenRef.current + 1;
+      snapTokenRef.current = snapToken;
+      if (snapFrameRef.current !== null) {
+        cancelAnimationFrame(snapFrameRef.current);
+        snapFrameRef.current = null;
+      }
+
       const wasAnchored = anchoredRef.current;
       const entering = nextAnchored && !wasAnchored;
       anchoredRef.current = nextAnchored;
@@ -1363,6 +1505,7 @@ export default function LiquidGlassOrb({
           dragOriginY: 0,
         });
         setRadiating(nextAnchored);
+        lifecycle?.finishSnap(nextAnchored);
         if (entering) {
           onEntryChange?.(true);
         } else {
@@ -1380,6 +1523,17 @@ export default function LiquidGlassOrb({
       rendererRef.current?.setState({ activity: nextAnchored ? 1 : 0 });
 
       const animate = (now: number) => {
+        // A newer gesture (repeat swipe, fast reverse drag, pointer down,
+        // unmount) invalidated this snap: stop without touching any state.
+        if (
+          disposedRef.current
+          || (lifecycle ? !lifecycle.isSnapCurrent(snapToken)
+            : snapToken !== snapTokenRef.current)
+        ) {
+          snapFrameRef.current = null;
+          return;
+        }
+
         const elapsed = clamp((now - startedAt) / duration, 0, 1);
         const progressEased = 1 - Math.pow(1 - elapsed, 4);
         const backStrength = 1.45;
@@ -1409,35 +1563,40 @@ export default function LiquidGlassOrb({
 
         if (elapsed < 1) {
           snapFrameRef.current = requestAnimationFrame(animate);
+          return;
+        }
+
+        snapFrameRef.current = null;
+        commitOrb(destinationX, destinationY, {
+          progress: destinationProgress,
+          rendererProgress: entering
+            ? ENTRY_MATERIAL_HOLD_PROGRESS
+            : undefined,
+          velocity: 0,
+        });
+        rootRef.current?.style.setProperty("--drag-activity", "0");
+        rendererRef.current?.setState({
+          activity: 0,
+          pointerX: 0,
+          pointerY: 0,
+          dragOriginX: 0,
+          dragOriginY: 0,
+        });
+        // Close the snap generation. For an entering snap whose glow arrived
+        // mid-animation, this re-arms the material delay instead of leaving
+        // the orb stuck at the hold progress.
+        lifecycle?.finishSnap(nextAnchored);
+        if (entering) {
+          setRadiating(true);
         } else {
-          snapFrameRef.current = null;
-          commitOrb(destinationX, destinationY, {
-            progress: destinationProgress,
-            rendererProgress: entering
-              ? ENTRY_MATERIAL_HOLD_PROGRESS
-              : undefined,
-            velocity: 0,
-          });
-          rootRef.current?.style.setProperty("--drag-activity", "0");
-          rendererRef.current?.setState({
-            activity: 0,
-            pointerX: 0,
-            pointerY: 0,
-            dragOriginX: 0,
-            dragOriginY: 0,
-          });
-          if (entering) {
-            setRadiating(true);
-          } else {
-            setRadiating(nextAnchored);
-            onEntryChange?.(nextAnchored);
-          }
+          setRadiating(nextAnchored);
+          onEntryChange?.(nextAnchored);
         }
       };
 
       snapFrameRef.current = requestAnimationFrame(animate);
     },
-    [cancelSnap, commitOrb, onEntryChange],
+    [commitOrb, onEntryChange],
   );
 
   useEffect(() => {
@@ -1445,17 +1604,43 @@ export default function LiquidGlassOrb({
     const orb = orbRef.current;
     if (!canvas || !orb) return;
 
-    const renderer = createOrbRenderer(canvas, sceneCaptureRef);
+    // A StrictMode remount runs the previous cleanup first; re-arm so the
+    // fresh mount's callbacks are live again.
+    disposedRef.current = false;
+
+    const lifecycle = createEntryLifecycle({
+      delayMs: ENTRY_REFRACTION_DELAY_MS,
+      timers: {
+        setTimeout: window.setTimeout.bind(window),
+        clearTimeout: window.clearTimeout.bind(window),
+      },
+      onCommitMaterial: commitEntryMaterial,
+    });
+    entryLifecycleRef.current = lifecycle;
+
+    const handleRendererStatus = (status: RendererStatus) => {
+      if (disposedRef.current) return;
+      orb.setAttribute("data-renderer", status);
+    };
+
+    const renderer = createOrbRenderer(canvas, sceneCaptureRef, handleRendererStatus);
     rendererRef.current = renderer;
     canvas.dataset.ready = renderer ? "true" : "fallback";
     orb.setAttribute("data-renderer", renderer ? "webgl" : "fallback");
 
     return () => {
+      disposedRef.current = true;
+      lifecycle.dispose();
+      if (snapFrameRef.current !== null) {
+        cancelAnimationFrame(snapFrameRef.current);
+        snapFrameRef.current = null;
+      }
       renderer?.destroy();
       rendererRef.current = null;
+      entryLifecycleRef.current = null;
       orb.setAttribute("data-renderer", "fallback");
     };
-  }, []);
+  }, [commitEntryMaterial]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -1469,6 +1654,7 @@ export default function LiquidGlassOrb({
     };
 
     const updateLayout = () => {
+      if (disposedRef.current) return;
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
       const tallViewport = viewportHeight > viewportWidth * 1.35;
@@ -1524,13 +1710,14 @@ export default function LiquidGlassOrb({
 
     return () => {
       cancelSnap();
-      cancelEntrySequence();
+      entryLifecycleRef.current?.dispose();
       motionPreference.removeEventListener("change", updateMotionPreference);
       window.removeEventListener("resize", updateLayout);
     };
-  }, [cancelEntrySequence, cancelSnap, commitOrb]);
+  }, [cancelSnap, commitOrb]);
 
   const updatePointer = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disposedRef.current) return { x: 0, y: 0 };
     const rect = event.currentTarget.getBoundingClientRect();
     const pointer = {
       x: clamp(((event.clientX - rect.left) / rect.width) * 2 - 1, -1, 1),
@@ -1544,7 +1731,7 @@ export default function LiquidGlassOrb({
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || disposedRef.current) return;
 
     cancelSnap();
     const dragOrigin = updatePointer(event);
@@ -1573,7 +1760,7 @@ export default function LiquidGlassOrb({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (dragRef.current.pointerId !== event.pointerId) return;
+    if (disposedRef.current || dragRef.current.pointerId !== event.pointerId) return;
 
     const deltaX = event.clientX - dragRef.current.startPointerX;
     const deltaY = event.clientY - dragRef.current.startPointerY;
@@ -1589,7 +1776,7 @@ export default function LiquidGlassOrb({
   };
 
   const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (dragRef.current.pointerId !== event.pointerId) return;
+    if (disposedRef.current || dragRef.current.pointerId !== event.pointerId) return;
 
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -1631,7 +1818,7 @@ export default function LiquidGlassOrb({
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (dragRef.current.pointerId !== event.pointerId) return;
+    if (disposedRef.current || dragRef.current.pointerId !== event.pointerId) return;
 
     dragRef.current.pointerId = -1;
     delete event.currentTarget.dataset.dragging;
@@ -1686,7 +1873,7 @@ export default function LiquidGlassOrb({
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            snapTo(!anchoredRef.current);
+            if (!disposedRef.current) snapTo(!anchoredRef.current);
           }
         }}
       >
