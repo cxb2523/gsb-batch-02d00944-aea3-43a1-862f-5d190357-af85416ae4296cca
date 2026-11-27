@@ -25,3 +25,15 @@ Manual Brick Breaker
 License
 =======
 This is an open source project provided under an <a href="https://opensource.org/license/MIT">MIT license</a>
+
+Development
+=======
+`game.js` is a browser script. The pause/resume/restart/game-over and ball-reset
+logic can be exercised without a camera or browser:
+
+```
+node tests/run-tests.js
+```
+
+The harness loads `game.js` into a small fake DOM (`vm`) and drives the real
+state transitions with fake hand-tracking results.

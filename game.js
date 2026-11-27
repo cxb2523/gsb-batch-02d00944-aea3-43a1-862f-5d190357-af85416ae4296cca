@@ -58,7 +58,22 @@ const INITIAL_BALL_SPEED = screenWidth >= widthThreshold ? 7 : 6;
 const LEVEL_SPEED_INCREASE = 1.1; // 10% increase
 const LEVEL_WIDTH_DECREASE = 0.9; // 10% decrease
 
+// Single source of truth for "what is the match doing right now?".
+// The pause overlay's visibility is derived from this value (see
+// syncPauseOverlay), so it can never disagree with the simulation state.
+const GameStatus = Object.freeze({
+    IDLE: 'idle',           // start screen dismissed, waiting for a palm
+    PLAYING: 'playing',     // physics + collisions advance
+    PAUSED: 'paused',       // palm lost; simulation frozen
+    GAME_OVER: 'gameover'   // match finished; simulation frozen
+});
+
+// Number of consecutive hand-tracking results without a palm before pausing.
+// At the ~30fps gesture processing rate this is roughly two seconds.
+const HAND_LOST_THRESHOLD = 60;
+
 const gameState = {
+    status: GameStatus.IDLE,
     level: 1,
     lives: INITIAL_LIVES,
     paddle: {
@@ -71,8 +86,8 @@ const gameState = {
         x: CANVAS_WIDTH / 2,
         y: CANVAS_HEIGHT - BALL_BOTTOM_OFFSET,
         radius: BALL_RADIUS,
-        dx: INITIAL_BALL_SPEED,
-        dy: -INITIAL_BALL_SPEED,
+        dx: 0,
+        dy: 0,
         speed: INITIAL_BALL_SPEED,
         active: true
     },
@@ -85,12 +100,110 @@ const gameState = {
         opacity: 0,
         fadeStart: 0
     },
-    gameStarted: false,
+    handLostFrames: 0,
     modalDismissed: false,
-    gameOver: false,
 };
 
 const bricks = new Float32Array(BRICK_ROW_COUNT * BRICK_COLUMN_COUNT * 3); // x, y, status
+
+let pauseOverlay = null;
+
+function createPauseOverlay() {
+    if (pauseOverlay) return pauseOverlay;
+
+    pauseOverlay = document.createElement('div');
+    pauseOverlay.className = 'pause-overlay';
+    pauseOverlay.style.position = 'absolute';
+    pauseOverlay.style.top = '50%';
+    pauseOverlay.style.left = '50%';
+    pauseOverlay.style.transform = 'translate(-50%, -50%)';
+    pauseOverlay.style.background = 'rgba(0, 0, 0, 0.8)';
+    pauseOverlay.style.color = 'white';
+    pauseOverlay.style.padding = '20px';
+    pauseOverlay.style.borderRadius = '10px';
+    pauseOverlay.style.zIndex = '1000';
+    pauseOverlay.style.textAlign = 'center';
+    pauseOverlay.style.display = 'none';
+    pauseOverlay.innerHTML = `
+      <p style="color: #ff4444; margin-bottom: 10px;">Hand Tracking Lost</p>
+      <p>Please ensure your palm is visible to the camera.</p>
+      <p>Try moving farther away from the camera and/or tilting your camera down a bit.</p>
+      <p>The game will resume when hand-tracking is restored.</p>
+    `;
+
+    const container = document.querySelector('.game-container');
+    if (container) container.appendChild(pauseOverlay);
+    return pauseOverlay;
+}
+
+// The overlay is never toggled by hand: it is a pure function of the status.
+function syncPauseOverlay() {
+    const overlay = createPauseOverlay();
+    if (overlay) {
+        overlay.style.display = gameState.status === GameStatus.PAUSED ? 'block' : 'none';
+    }
+}
+
+// Every state change in the game goes through this function.
+function setGameStatus(nextStatus) {
+    const previousStatus = gameState.status;
+    gameState.status = nextStatus;
+
+    if (nextStatus !== GameStatus.PAUSED) {
+        // Leaving the hand-loss pause (and any restart / game over) discards
+        // the stale no-hand count so old frames cannot pause the next match.
+        gameState.handLostFrames = 0;
+    }
+
+    syncPauseOverlay();
+    return previousStatus;
+}
+
+function isPlaying() {
+    return gameState.status === GameStatus.PLAYING;
+}
+
+function pauseForHandLoss() {
+    if (gameState.status !== GameStatus.PLAYING) return false;
+    setGameStatus(GameStatus.PAUSED);
+    return true;
+}
+
+function resumeFromHandLoss() {
+    if (gameState.status !== GameStatus.PAUSED) return false;
+    setGameStatus(GameStatus.PLAYING);
+    return true;
+}
+
+function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+}
+
+// Put a fresh ball on the paddle. Direction is randomized, but its magnitude
+// is always the current level speed - no leftover dx/dy or old position.
+function resetBall({ randomizeDirection = true } = {}) {
+    const ball = gameState.ball;
+    const paddle = gameState.paddle;
+
+    ball.active = true;
+    ball.x = paddle.x + paddle.width / 2;
+    ball.y = paddle.y - ball.radius;
+
+    if (randomizeDirection) {
+        const maxAngle = Math.PI / 4;
+        const angle = (Math.random() * 2 - 1) * maxAngle;
+        ball.dx = Math.sin(angle) * ball.speed;
+        ball.dy = -Math.cos(angle) * ball.speed;
+    }
+}
+
+// Used in the idle state so the ball rests on the paddle without advancing.
+function parkBallOnPaddle() {
+    const ball = gameState.ball;
+    ball.active = true;
+    ball.x = gameState.paddle.x + gameState.paddle.width / 2;
+    ball.y = gameState.paddle.y - ball.radius;
+}
 
 function getBrickRowCount(level) {
     if (level === 1) return 1;
@@ -142,70 +255,125 @@ function drawNotification() {
     }
 }
 
+// Hand-tracking input, split into pure-ish transitions so the pause/resume
+// logic can be driven by fake gesture results in tests.
+
+// Convert a raw normalized landmark x into the mirrored palm position the
+// paddle should follow (0 = left edge, 1 = right edge).
+function rawLandmarkToPalmX(rawX) {
+    return 1.4 - (rawX * 1.8);
+}
+
+// Move the paddle toward the (already smoothed) target position.
+function movePaddleToTarget(targetX) {
+    gameState.paddle.x = clamp(
+        targetX,
+        -65,
+        CANVAS_WIDTH - gameState.paddle.width + 65
+    );
+}
+
+// Called once per processed frame when a palm IS visible.
+// `paddleTargetX` is the smoothed target, or null if not yet computable.
+function handleHandDetected(paddleTargetX) {
+    gameState.handLostFrames = 0;
+
+    if (paddleTargetX !== null && paddleTargetX !== undefined) {
+        movePaddleToTarget(paddleTargetX);
+    }
+
+    if (gameState.status === GameStatus.PAUSED) {
+        resumeFromHandLoss();
+    } else if (gameState.status === GameStatus.IDLE && gameState.modalDismissed) {
+        // First palm after the start screen: serve the ball, then play.
+        resetBall();
+        setGameStatus(GameStatus.PLAYING);
+    }
+}
+
+// Called once per processed frame when NO palm is visible.
+// Returns true when this frame caused the game to pause.
+function handleHandMissing() {
+    if (gameState.status !== GameStatus.PLAYING) {
+        // Only an active match accumulates a miss streak. Paused, idle and
+        // game-over states must not stack up frames that would later fire.
+        return false;
+    }
+
+    gameState.handLostFrames++;
+    if (gameState.handLostFrames > HAND_LOST_THRESHOLD) {
+        return pauseForHandLoss();
+    }
+    return false;
+}
+
+// Stateful gesture pipeline: smoothing buffer + frame throttle. Returns a
+// function that consumes a MediaPipe results object and routes it through the
+// transitions above. Tests build one of these and feed it fake results.
+function createHandGestureProcessor(options = {}) {
+  const processInterval = options.processInterval ?? (1000 / 30);
+  const now = options.now ?? (() => performance.now());
+  const positionBuffer = new Array(5).fill(null);
+  let lastProcessedTime = -Infinity;
+
+  function smoothPaddleTarget(rawX) {
+    const palmX = rawLandmarkToPalmX(rawX);
+    positionBuffer.shift();
+    positionBuffer.push(palmX);
+
+    const weights = [0.1, 0.15, 0.2, 0.25, 0.3];
+    let smoothedX = 0;
+    let totalWeight = 0;
+
+    for (let i = 0; i < positionBuffer.length; i++) {
+      if (positionBuffer[i] !== null) {
+        smoothedX += positionBuffer[i] * weights[i];
+        totalWeight += weights[i];
+      }
+    }
+
+    if (totalWeight === 0) return null;
+    smoothedX /= totalWeight;
+
+    const alpha = 0.5;
+    const currentPaddleX = (gameState.paddle.x + gameState.paddle.width/2) / CANVAS_WIDTH;
+    smoothedX = (alpha * smoothedX) + ((1 - alpha) * currentPaddleX);
+
+    return smoothedX * CANVAS_WIDTH - (gameState.paddle.width / 2);
+  }
+
+  return function processResults(results) {
+    const current = now();
+    if (current - lastProcessedTime < processInterval) {
+      return { skipped: true, handDetected: false, paused: false };
+    }
+    lastProcessedTime = current;
+
+    const landmarks = results && results.multiHandLandmarks && results.multiHandLandmarks[0];
+    if (landmarks) {
+      const paddleTargetX = smoothPaddleTarget(landmarks[0].x);
+      handleHandDetected(paddleTargetX);
+      return { skipped: false, handDetected: true, paused: false };
+    }
+
+    const paused = handleHandMissing();
+    return { skipped: false, handDetected: false, paused };
+  };
+}
+
 async function setupHandTracking() {
   let hands;
-  let noHandFrames = 0;
-  const NO_HAND_THRESHOLD = 60;
-  let positionBuffer = new Array(5).fill(null);
-  let lastProcessedTime = 0;
-  const PROCESS_INTERVAL = 1000 / 30;
   let videoStream = null;
   let isProcessingFrame = false;
-  let handTrackingActive = false;
-  let wasGameRunning = false;
-  let pauseOverlay = null;
-
-  const isFirefox = navigator.userAgent.toLowerCase().indexOf('firefox') > -1;
 
   // Configure video element
   video.autoplay = true;
   video.playsInline = true;
   video.muted = true;
 
-  function createPauseOverlay() {
-    pauseOverlay = document.createElement('div');
-    pauseOverlay.className = 'pause-overlay';
-    pauseOverlay.style.position = 'absolute';
-    pauseOverlay.style.top = '50%';
-    pauseOverlay.style.left = '50%';
-    pauseOverlay.style.transform = 'translate(-50%, -50%)';
-    pauseOverlay.style.background = 'rgba(0, 0, 0, 0.8)';
-    pauseOverlay.style.color = 'white';
-    pauseOverlay.style.padding = '20px';
-    pauseOverlay.style.borderRadius = '10px';
-    pauseOverlay.style.zIndex = '1000';
-    pauseOverlay.style.textAlign = 'center';
-    pauseOverlay.style.display = 'none';
-    pauseOverlay.innerHTML = `
-      <p style="color: #ff4444; margin-bottom: 10px;">Hand Tracking Lost</p>
-      <p>Please ensure your palm is visible to the camera.</p>
-      <p>Try moving farther away from the camera and/or tilting your camera down a bit.</p>
-      <p>The game will resume when hand-tracking is restored.</p>
-    `;
-    document.querySelector('.game-container').appendChild(pauseOverlay);
-    return pauseOverlay;
-  }
+  createPauseOverlay();
 
-  function pauseGame() {
-    if (gameState.gameStarted && !gameState.gameOver) {
-      wasGameRunning = true;
-      gameState.gameStarted = false;
-      if (!pauseOverlay) {
-        pauseOverlay = createPauseOverlay();
-      }
-      pauseOverlay.style.display = 'block';
-    }
-  }
-
-  function resumeGame() {
-    if (wasGameRunning && !gameState.gameOver) {
-      gameState.gameStarted = true;
-      wasGameRunning = false;
-      if (pauseOverlay) {
-        pauseOverlay.style.display = 'none';
-      }
-    }
-  }
+  const processResults = createHandGestureProcessor();
 
   async function initializeHandTracking() {
     try {
@@ -243,64 +411,15 @@ async function setupHandTracking() {
         minTrackingConfidence: 0.5,
       });
 
-      // Set up results handler with error recovery
+      // Route every MediaPipe result through the shared gesture processor.
+      // That processor owns the pause/resume transitions, so the camera layer
+      // never mutates game status or the overlay directly.
       hands.onResults((results) => {
-        const now = performance.now();
-        if (now - lastProcessedTime < PROCESS_INTERVAL) return;
-        lastProcessedTime = now;
-        
-        if (results.multiHandLandmarks?.[0]) {
-          noHandFrames = 0;
-          const rawX = results.multiHandLandmarks[0][0].x;
-          const palmX = 1.4 - (rawX * 1.8);
-          
-          positionBuffer.shift();
-          positionBuffer.push(palmX);
-          
-          const weights = [0.1, 0.15, 0.2, 0.25, 0.3];
-          let smoothedX = 0;
-          let totalWeight = 0;
-          
-          for (let i = 0; i < positionBuffer.length; i++) {
-            if (positionBuffer[i] !== null) {
-              smoothedX += positionBuffer[i] * weights[i];
-              totalWeight += weights[i];
-            }
-          }
-          
-          if (totalWeight > 0) {
-            smoothedX /= totalWeight;
-            // lastHandPosition = smoothedX;
-            
-            const alpha = 0.5;
-            const currentPaddleX = (gameState.paddle.x + gameState.paddle.width/2) / CANVAS_WIDTH;
-            smoothedX = (alpha * smoothedX) + ((1 - alpha) * currentPaddleX);
-            
-            const targetX = (smoothedX * CANVAS_WIDTH) - (gameState.paddle.width / 2);
-            gameState.paddle.x = Math.max(
-              -65, 
-              Math.min(CANVAS_WIDTH - gameState.paddle.width + 65, targetX)
-            );
-
-            video.style.border = "2px solid #3a4c4e";
-            handTrackingActive = true;
-
-            if (!gameState.gameStarted && gameState.modalDismissed && !wasGameRunning) {
-              gameState.gameStarted = true;
-            } else if (handTrackingActive && wasGameRunning) {
-              resumeGame();
-            }
-          }
-        } else {
-          noHandFrames++;
-          if (noHandFrames > NO_HAND_THRESHOLD) {
-            video.style.border = "6px solid rgb(225, 21, 21)";
-            if (handTrackingActive) {
-              handTrackingActive = false;
-              pauseGame();
-            }
-          }
-        }
+        processResults(results);
+        const handVisible = Boolean(results.multiHandLandmarks?.[0]);
+        video.style.border = handVisible
+          ? "2px solid #3a4c4e"
+          : "6px solid rgb(225, 21, 21)";
       });
 
       return hands;
@@ -381,26 +500,22 @@ async function setupHandTracking() {
 function levelUp() {
   gameState.level++;
   levelElement.textContent = gameState.level;
-  
+
   // Increase ball speed by 10%
   gameState.ball.speed *= LEVEL_SPEED_INCREASE;
-  gameState.ball.dx = gameState.ball.speed * (gameState.ball.dx > 0 ? 1 : -1);
-  gameState.ball.dy = gameState.ball.speed * (gameState.ball.dy > 0 ? 1 : -1);
-  
+
   // Decrease paddle width by 10%
   gameState.paddle.width *= LEVEL_WIDTH_DECREASE;
-  
+
   // Show level up indicator
   levelUpIndicator.style.opacity = '1';
   setTimeout(() => {
       levelUpIndicator.style.opacity = '0';
   }, 2000);
-  
-  // Reset ball position
-  gameState.ball.active = true;
-  gameState.ball.x = gameState.paddle.x + gameState.paddle.width/2;
-  gameState.ball.y = gameState.paddle.y - BALL_RADIUS;
-  
+
+  // Fresh ball on the paddle, launched at the new level speed
+  resetBall();
+
   // Initialize new level
   initBricks();
 }
@@ -409,7 +524,7 @@ function levelUp() {
 function handleBallMiss() {
   gameState.lives--;
   updateLivesDisplay();
-  
+
   if (gameState.lives <= 0) {
       console.log("game over");
       gameState.ball.active = false;
@@ -420,12 +535,8 @@ function handleBallMiss() {
       gameState.notification.opacity = 1;
       gameState.notification.fadeStart = performance.now();
 
-      // Reset ball position but keep playing
-      gameState.ball.active = true;
-      gameState.ball.x = gameState.paddle.x + gameState.paddle.width/2;
-      gameState.ball.y = gameState.paddle.y - BALL_RADIUS;
-      gameState.ball.dx = gameState.ball.speed * (Math.random() > 0.5 ? 1 : -1);
-      gameState.ball.dy = -gameState.ball.speed;
+      // Fresh ball from the current paddle position and current level speed
+      resetBall();
   }
 }
 
@@ -489,6 +600,56 @@ function collisionDetection() {
   }
 }
 
+// Advance one simulation step. This is the ONLY place ball and brick state
+// move, and it is a pure function of gameState.status, so a paused match
+// cannot be advanced by the loop or by a late gesture callback.
+function updateGame() {
+  if (!isPlaying() || !gameState.ball.active) {
+      if (gameState.status === GameStatus.IDLE) {
+          // Not started yet: the ball rests on the paddle and follows it.
+          parkBallOnPaddle();
+      }
+      // PAUSED / GAME_OVER: leave ball and bricks exactly where they are.
+      return;
+  }
+
+  // Ball physics
+  if (gameState.ball.x + gameState.ball.dx > CANVAS_WIDTH - BALL_RADIUS ||
+      gameState.ball.x + gameState.ball.dx < BALL_RADIUS) {
+      gameState.ball.dx = -gameState.ball.dx;
+  }
+  if (gameState.ball.y + gameState.ball.dy < BALL_RADIUS) {
+      gameState.ball.dy = -gameState.ball.dy;
+  }
+
+  // Paddle collision
+  if (gameState.ball.dy > 0 &&
+      gameState.ball.y + gameState.ball.dy > gameState.paddle.y - (BALL_RADIUS / 2)) {
+      if (gameState.ball.x > gameState.paddle.x &&
+          gameState.ball.x < gameState.paddle.x + gameState.paddle.width) {
+          const hitPoint = (gameState.ball.x - gameState.paddle.x) / gameState.paddle.width;
+          const maxAngle = Math.PI / 3;
+          const angle = (hitPoint * 2 - 1) * maxAngle;
+          const speed = Math.sqrt(gameState.ball.dx * gameState.ball.dx +
+                               gameState.ball.dy * gameState.ball.dy);
+
+          gameState.ball.dx = Math.sin(angle) * speed;
+          gameState.ball.dy = -Math.cos(angle) * speed;
+
+      } else if (gameState.ball.y > CANVAS_HEIGHT + BALL_RADIUS) {
+          handleBallMiss();
+          // The miss handler has already placed a fresh ball on the paddle;
+          // do not advance that new ball on the same frame.
+          return;
+      }
+  }
+
+  gameState.ball.x += gameState.ball.dx;
+  gameState.ball.y += gameState.ball.dy;
+
+  collisionDetection();
+}
+
 //Main game loop with frame timing
 function gameLoop(timestamp) {
   if (timestamp - lastTime >= frameDelay) {
@@ -497,47 +658,12 @@ function gameLoop(timestamp) {
       ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
       ctx.fillStyle = "#141D22";
       ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-      
-      if (gameState.gameStarted && gameState.ball.active && !gameState.gameOver) {
-          // Ball physics
-          if (gameState.ball.x + gameState.ball.dx > CANVAS_WIDTH - BALL_RADIUS || 
-              gameState.ball.x + gameState.ball.dx < BALL_RADIUS) {
-              gameState.ball.dx = -gameState.ball.dx;
-          }
-          if (gameState.ball.y + gameState.ball.dy < BALL_RADIUS) {
-              gameState.ball.dy = -gameState.ball.dy;
-          }
 
-          // Paddle collision
-          if (gameState.ball.dy > 0 && 
-              gameState.ball.y + gameState.ball.dy > gameState.paddle.y - (BALL_RADIUS / 2) ) {
-              if (gameState.ball.x > gameState.paddle.x && 
-                  gameState.ball.x < gameState.paddle.x + gameState.paddle.width) {
-                  const hitPoint = (gameState.ball.x - gameState.paddle.x) / gameState.paddle.width;
-                  const maxAngle = Math.PI / 3;
-                  const angle = (hitPoint * 2 - 1) * maxAngle;
-                  const speed = Math.sqrt(gameState.ball.dx * gameState.ball.dx + 
-                                       gameState.ball.dy * gameState.ball.dy);
-                  
-                  gameState.ball.dx = Math.sin(angle) * speed;
-                  gameState.ball.dy = -Math.cos(angle) * speed;
-
-              } else if (gameState.ball.y > CANVAS_HEIGHT + BALL_RADIUS) {
-                  handleBallMiss();
-              }
-          }
-
-          gameState.ball.x += gameState.ball.dx;
-          gameState.ball.y += gameState.ball.dy;
-      } else {
-          gameState.ball.x = gameState.paddle.x + gameState.paddle.width/2;
-          gameState.ball.y = gameState.paddle.y - BALL_RADIUS;
-      }
+      updateGame();
 
       drawBricks();
       drawGame();
       drawNotification();
-      collisionDetection();
   }
 
   requestAnimationFrame(gameLoop);
@@ -622,9 +748,10 @@ async function handleGameOver() {
           handleHighScores(playerName);
       }
   }, 500);
-  
-  gameState.gameStarted = false;
-  gameState.gameOver = true;
+
+  // Freeze the match and derive the overlay from that single status change.
+  // This also clears the hand-loss counter and hides the pause overlay.
+  setGameStatus(GameStatus.GAME_OVER);
 }
 
 async function handleHighScores(playerName) {
@@ -750,41 +877,36 @@ function closeGameOverModal() {
 function restartGame() {
   gameState.level = 1;
   levelElement.textContent = '1';
-  
+
   gameState.lives = INITIAL_LIVES;
   updateLivesDisplay();
-  
+
   gameState.paddle.width = INITIAL_PADDLE_WIDTH;
-  
+
   gameState.ball.speed = INITIAL_BALL_SPEED;
-  gameState.ball.dx = INITIAL_BALL_SPEED;
-  gameState.ball.dy = -INITIAL_BALL_SPEED;
-  
+
   gameState.stats.score = 0;
   scoreElement.textContent = '0';
-  
+
   gameState.notification = {
       text: '',
       opacity: 0,
       fadeStart: 0
   };
-  
-  gameState.ball.active = true;
-  gameState.ball.x = gameState.paddle.x + gameState.paddle.width/2;
-  gameState.ball.y = gameState.paddle.y - BALL_RADIUS;
-
-  gameState.gameOver = false;
 
   initBricks();
-  
+
   document.getElementById('gameOverModal').style.display = 'none';
-  
-  gameState.gameStarted = true;
+
   gameState.modalDismissed = true;
 
-  // Give the ball an initial direction
-  gameState.ball.dx = INITIAL_BALL_SPEED * (Math.random() > 0.5 ? 1 : -1);
-  gameState.ball.dy = -INITIAL_BALL_SPEED;
+  // Fresh serve from the current paddle position at the base speed.
+  resetBall();
+
+  // A restart always begins a live match: this hides the pause overlay and
+  // discards any stale no-hand streak, so the new match cannot be pausing
+  // because of frames counted before the restart.
+  setGameStatus(GameStatus.PLAYING);
 }
 
 function startGame() {
