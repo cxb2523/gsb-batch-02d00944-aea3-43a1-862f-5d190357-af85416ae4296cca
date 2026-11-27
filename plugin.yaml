@@ -1,0 +1,11 @@
+name: hermes-borealis
+version: "0.3.1"
+description: "A Hermes Desktop theme with a live dithered landscape behind the window: an aurora over mountains and a lake by night, a two-ink dawn by day. Unofficial; not affiliated with Nous Research."
+author: Adolanium
+manifest_version: 1
+kind: standalone
+requires_hermes: ">=0.22.2"
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
+requires_env: []
