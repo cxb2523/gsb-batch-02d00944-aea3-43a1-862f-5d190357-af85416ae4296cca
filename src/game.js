@@ -48,9 +48,11 @@ const G = {
       if (e.code === 'Enter') HeadEditor.apply();
       return;
     }
+    // C opens the calibration overlay in the editor or in a live match; the
+    // warp itself always stays applied.
     if (e.code === 'KeyC' && this.state !== 'title') { this.toggleCalib(); return; }
     if (e.code === 'Escape') {
-      if (Calib.active) { this.toggleCalib(); return; }
+      if (Calib.active) { this.toggleCalib(); return; } // close the layer only — stay in this state
       if (Editor.polyDraft) { Editor.cancelPoly(); return; }
       if (this.state === 'play') this.setState('edit');
       return;
@@ -58,6 +60,10 @@ const G = {
     if (e.code === 'Enter' && this.state === 'edit' && !Calib.active) {
       if (Editor.polyDraft) { Editor.closePoly(); return; }
       this.startMatch();
+      return;
+    }
+    if (e.code === 'Enter' && Calib.active) { // never start a match from behind the calibration layer
+      this.flashHint('Calibration is open — press C or Esc to close it before fighting');
       return;
     }
     if (e.code === 'KeyG' && this.state === 'play') {
@@ -71,7 +77,7 @@ const G = {
     return state === 'edit'
       ? 'Tools V/B/O/W/P/X · arrows nudge · Ctrl+Z undo · Ctrl+D duplicate · Del remove · Q/E rotate · Enter or ▶ fight · C calibrate'
       : state === 'play'
-        ? 'Esc editor · S/↓ aim down · G geometry ghost · M mute'
+        ? 'Esc editor · S/↓ aim down · C calibrate · G geometry ghost · M mute'
         : '';
   },
 
@@ -80,14 +86,26 @@ const G = {
     el.textContent = text;
     clearTimeout(this._hintT);
     this._hintT = setTimeout(() => {
-      if (!Calib.active) el.textContent = this.hintFor(this.state);
+      el.textContent = Calib.active && this.state !== 'title' ? this.calibHint() : this.hintFor(this.state);
     }, 1500);
   },
 
+  calibHint() {
+    return 'Drag the four glowing corners until the dashed frame lines up with your wall · C or Esc when done';
+  },
+
   setState(s) {
+    const prev = this.state;
     this.state = s;
+    // Calibration is a session: the warp and corners persist everywhere, but
+    // the draggable overlay is transient. It is closed on the title and at the
+    // start of a match, and comes back up when you return to the editor — so
+    // you never have to hunt for C after a fight.
+    if (s === 'title' || (s === 'play' && prev !== 'play')) Calib.resetTransient();
+    if (s === 'edit' && prev === 'play') Calib.setActive(true);
     document.getElementById('toolbar').style.display = s === 'edit' ? 'flex' : 'none';
-    document.getElementById('hint').textContent = this.hintFor(s);
+    document.getElementById('hint').textContent =
+      Calib.active && s !== 'title' ? this.calibHint() : this.hintFor(s);
     if (s === 'edit') Editor.syncUI();
     Editor.updateProps();
   },
@@ -95,7 +113,7 @@ const G = {
   toggleCalib() {
     Calib.setActive(!Calib.active);
     document.getElementById('hint').textContent = Calib.active
-      ? 'Drag the four glowing corners until the dashed frame lines up with your wall · C when done'
+      ? this.calibHint()
       : this.hintFor(this.state);
   },
 
@@ -105,6 +123,8 @@ const G = {
       this.flashHint('Draw at least one platform first — or hit Demo');
       return;
     }
+    // An open overlay must not leak into the new match (corners/warp stay).
+    Calib.resetTransient();
     this.scores = [0, 0];
     this.round.num = 0;
     this.startRound();
@@ -144,8 +164,17 @@ const G = {
     Input.poll();
     this.padMenu();
     this.shake = Math.max(0, this.shake - dt * 30);
+    if (this.state !== 'play') {
+      this.particles.update(dt);
+      return;
+    }
+    // The calibration overlay pauses the match: bodies, crates, bullets and
+    // round timers all freeze, so dragging a corner can never move a fighter,
+    // fire a shot, or make someone grab a crate. Closing the layer resumes
+    // exactly where it stopped. Input is still polled above so key/gamepad
+    // edges don't fire late on resume.
+    if (Calib.active) return;
     this.particles.update(dt);
-    if (this.state !== 'play') return;
     const r = this.round;
     if (r.phase === 'countdown') {
       r.t -= dt;
@@ -229,6 +258,29 @@ const G = {
     for (const p of this.players) p.draw(ctx);
     this.particles.draw(ctx);
     this.renderHUD(ctx);
+    if (Calib.active) this.renderCalibFrame(ctx);
+  },
+
+  // Visible guide while calibrating mid-match: the logical frame plus a
+  // "paused" tag, so it reads as an overlay rather than part of the game.
+  renderCalibFrame(ctx) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); // guides stay put even if the match was shaking
+    ctx.strokeStyle = 'rgba(60,220,255,0.65)';
+    ctx.setLineDash([10, 8]);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, W - 2, H - 2);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(4,10,16,0.6)';
+    ctx.fillRect(W / 2 - 96, 12, 192, 26);
+    ctx.strokeStyle = 'rgba(60,220,255,0.5)';
+    ctx.strokeRect(W / 2 - 96, 12, 192, 26);
+    ctx.fillStyle = '#bfefff';
+    ctx.font = '600 13px system-ui,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CALIBRATING · PAUSED', W / 2, 25);
+    ctx.restore();
   },
 
   renderTitle(ctx) {

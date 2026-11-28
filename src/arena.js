@@ -15,6 +15,7 @@ const ArenaStore = {
       showGeo: true,
       shapes: [],
       spawns: [[W * 0.3, H * 0.35], [W * 0.7, H * 0.35]],
+      calib: null, // corner-pin projection saved with the arena
     };
   },
   demo() {

@@ -55,6 +55,17 @@ node build.js       # → dist/wallbrawl-standalone.html
 5. `▶ Fight`. Turn off **ghost** (or press `G` in-game) so only the fighters,
    crates, and bullets are projected — the real wall is the level.
 
+The pin is a **session**: once you set it, the warp stays applied on the title
+screen, in the editor, and during every match — you never recalibrate between
+rounds. Need a nudge mid-fight? Press `C` in-game to bring the four glowing
+corners back over the live picture and drag them; the match pauses while the
+layer is open and resumes exactly where it was when you close it (`C` or
+`Esc`). While the layer is open, `Esc` closes only the layer and stays in the
+match, and `Enter` does not start a new one. Returning to the editor with `Esc`
+shows the corner layer again with your pin intact, and the pin is saved with
+the arena, so a page reload (or an exported/imported arena) restores the same
+projection.
+
 ## Controls
 
 |            | Player 1        | Player 2        | Gamepad (per player)   |
@@ -75,6 +86,9 @@ first to 5 wins the wall.
 `X` erase · `1`/`2` spawn tools · arrows nudge 1px (`Shift` = 10px) ·
 `Ctrl+Z` undo · `Ctrl+D` duplicate · `Del` delete · `Q`/`E` rotate box ·
 `Enter` fight · `Esc` back to editor · `C` calibration · `M` mute.
+
+**In-game keys:** `Esc` back to editor · `C` calibration overlay (pauses the
+match) · `G` geometry ghost · `M` mute.
 
 **Polygon editing:** with a polygon selected — drag a corner to move it,
 double-click an edge to add a corner, right-click a corner to remove it.
@@ -107,9 +121,26 @@ easy to read and hack:
 | `src/heads.js`     | custom head photos + crop editor modal              |
 | `src/player.js`    | movement feel, combat, procedural stick figure      |
 | `src/weapons.js`   | weapon table, crates, bullets                       |
-| `src/calibrate.js` | 4-corner projection warp (CSS matrix3d)             |
+| `src/calibrate.js` | 4-corner projection warp (CSS matrix3d), persisted session state |
 | `src/editor.js`    | arena editor tools + toolbar                        |
 | `src/game.js`      | state machine, fixed-step loop, rounds, HUD         |
+
+## Verifying locally
+
+The calibration session has a reproducible browser check (Chromium via
+Playwright). It serves the repo itself, so from the repo root:
+
+```
+npm i playwright-core                # once; set PLAYWRIGHT_CORE / NODE_PATH if not local
+node tools/verify-calibration.mjs
+```
+
+It walks the whole lifecycle — calibration in the editor, a live match that
+keeps the warp, `C` mid-fight (paused input, live corner drag), `Esc` closing
+just the layer vs. leaving the match, gamepad `Start` being ignored while the
+layer is open, returning to the editor with the layer restored, and a reload
+that restores the pin. Set `CHROME_PATH=…` if the Chromium build is not in the
+usual Playwright cache.
 
 ## 🔧 Hack it — contributions wanted
 

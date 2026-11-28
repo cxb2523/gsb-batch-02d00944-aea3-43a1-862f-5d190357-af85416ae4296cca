@@ -43,6 +43,7 @@ const Editor = {
       this.snapshot();
       ArenaStore.current = ArenaStore.demo();
       this.selected = null;
+      Calib.syncArena(); // keep the current projection pinned to the new arena
       ArenaStore.save();
       this.syncUI();
     });
@@ -51,7 +52,11 @@ const Editor = {
     document.getElementById('importFile').addEventListener('change', e => {
       if (e.target.files[0]) {
         this.snapshot();
-        ArenaStore.import(e.target.files[0], () => { this.selected = null; this.syncUI(); });
+        ArenaStore.import(e.target.files[0], () => {
+          this.selected = null;
+          Calib.syncFromArena(); // adopt the imported pin if it has one
+          this.syncUI();
+        });
       }
       e.target.value = '';
     });
@@ -82,7 +87,10 @@ const Editor = {
       ArenaStore.current.showGeo = e.target.checked;
       ArenaStore.save();
     });
-    document.getElementById('btnPlay').addEventListener('click', () => G.startMatch());
+    document.getElementById('btnPlay').addEventListener('click', () => {
+      if (Calib.active) { G.flashHint('Calibration is open — press C or Esc to close it before fighting'); return; }
+      G.startMatch();
+    });
     document.getElementById('btnCalib').addEventListener('click', () => G.toggleCalib());
     document.getElementById('btnCalibReset').addEventListener('click', () => Calib.fit());
     const btnFull = document.getElementById('btnFull');
