@@ -3,7 +3,8 @@
  *   data-color="--bg-rgb"  線色（CSS カスタムプロパティ名 or "r, g, b"）
  *   data-cell="10"         グリッドセルの大きさ (css px)
  *   data-lattice="44"      等高線の代わりに + ラティスを描く（404 のプレースホルダー）
- * data-contour-coords があれば、地形の再生成に合わせて座標表示を更新する。
+ * data-contour-coords があれば、地形の生成・再生成に合わせて座標表示を更新する
+ * （リサイズやテーマ切り替えによる再描画では地形が変わらないためラベルも据え置き）。
  * 複数フレームがある場合は data-contour-frame で canvas と coords を対応させる。 */
 (() => {
   const canvases = document.querySelectorAll('canvas[data-contour]');

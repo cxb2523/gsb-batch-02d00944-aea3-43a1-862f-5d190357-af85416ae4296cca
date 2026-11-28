@@ -5,7 +5,7 @@
  *
  *   const c = Contour.create(canvas, {
  *     color: '--bg-rgb',      // 線色: CSS カスタムプロパティ名 or "r, g, b"
- *     onRegenerate: ({ lat, lon }) => { ... },
+ *     onRegenerate: ({ lat, lon }) => { ... },  // 地形の生成時（初回・再生成）に呼ばれる
  *   });
  *   c.regenerate();           // 新しい地形を生成して再描画
  */
@@ -110,10 +110,27 @@
       return h < 0 ? 0 : h > 1 ? 1 : h;
     }
 
-    /* ---------- field + marching squares ---------- */
+    /* ---------- field + marching squares ----------
+       地形状態 (z / waterFrac / 座標) は generateTerrain() だけが更新する単一の
+       情報源。canvas の描画と coords ラベルは常にここから派生するため、
+       リサイズ（グリッドの組み直し）やテーマ切り替え（線色の読み直し）による
+       再描画では地形もラベルも変わらない。 */
     let cols, rows, field, dpr, width, height;
-    let z = rand() * 100;
-    let waterFrac = 0.4 + rand() * 0.2; // 水面下の割合 40〜60%
+    let z, waterFrac; // waterFrac: 水面下の割合 40〜60%
+
+    /* 新しい地形を生成し、地形状態と coords ラベルを同期する。
+       初回描画・クリック再生成のいずれもこの経路を通る。 */
+    function generateTerrain() {
+      reseed();
+      z = rand() * 100;
+      waterFrac = 0.4 + rand() * 0.2;
+      if (opts.onRegenerate) {
+        opts.onRegenerate({
+          lat: rand() * 180 - 90,
+          lon: rand() * 360 - 180,
+        });
+      }
+    }
 
     function resize() {
       dpr = Math.min(global.devicePixelRatio || 1, 2);
@@ -243,28 +260,23 @@
     }
 
     function regenerate() {
-      reseed();
-      z = rand() * 100;
-      waterFrac = 0.4 + rand() * 0.2;
-      if (opts.onRegenerate) {
-        opts.onRegenerate({
-          lat: rand() * 180 - 90,
-          lon: rand() * 360 - 180,
-        });
-      }
+      generateTerrain();
       render();
     }
 
     if (opts.interactive && !opts.lattice) canvas.addEventListener('click', regenerate);
-    global.addEventListener('resize', () => { resize(); render(); });
+    // リスナーはインスタンスごとに 1 回だけ登録する。
+    // 実際にサイズが変わった時だけグリッドを組み直して再描画する
+    // （地形状態には触れないので coords ラベルもそのまま）。
+    global.addEventListener('resize', () => {
+      if (canvas.clientWidth === width && canvas.clientHeight === height) return;
+      resize();
+      render();
+    });
 
-    reseed();
-    if (hasSeed && opts.onRegenerate) {
-      opts.onRegenerate({
-        lat: rand() * 180 - 90,
-        lon: rand() * 360 - 180,
-      });
-    }
+    // lattice（地形を描かないプレースホルダー）には地形状態が存在しないので、
+    // 座標の生成・通知も行わない（404 の「No data received」ラベルを守る）。
+    if (!opts.lattice) generateTerrain();
     resize();
     render();
 
