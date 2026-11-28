@@ -7,7 +7,6 @@ import { commitRun, saveSkin } from '../menu/storage.ts';
 import { setFpsMeter } from '../utils/fps.ts';
 import { fpsOn, fxCalm, fxMode, qMode, setFpsOn, setFxMode, setQuality } from '../utils/settings.ts';
 import type { FxMode, Quality } from '../utils/settings.ts';
-import { setSnakeFx } from '../systems/SkinFx.ts';
 import { SKIN_DEFS } from '../utils/Constants.ts';
 import { SHOP_FRAMES, SHOP_FX, SHOP_NAMES, SHOP_SKINS, basePrice, dealKey, fxById, lookById, nameOf, priceFor, rarityOf, skinByIdx } from './catalog.ts';
 import { burst } from './fxstage.ts';
@@ -127,6 +126,9 @@ export class Meta {
     document.body.appendChild(this.root);
     game.onDeath = (s, k) => this.death(s, k);
     this.applyLook();
+    // Kayıtlı market efekti ilk turdan itibaren geçerli olsun: tercih
+    // motorun `shopFx` alanına yazılır, `Game.play` her yeni yılana kopyalar.
+    this.game.setShopFxPreference(fxById(this.save.eqFx)?.cfg ?? null);
     const play = game.play.bind(game);
     game.play = (name: string, skin: number) => {
       this.lastName = name; this.lastSkin = skin;
@@ -233,7 +235,9 @@ export class Meta {
     if (me !== this.cur) {
       this.cur = me; this.t0 = now; this.peak = 10; this.kills = 0; this.bestRank = 99; this.series = [10]; this.lastSample = now;
       this.live = 0; this.liveShown = 0; this.acc = 0; this.settled = false;
-      this.applyFx(me);
+      // Kayıtlı tercihi tazele (marketten değişmiş olabilir); bağlı yılanı
+      // `Game.play` zaten doğru efektle kurdu, burada partikül sıfırlanmaz.
+      this.game.setShopFxPreference(fxById(this.save.eqFx)?.cfg ?? null);
     }
     this.peak = Math.max(this.peak, me.mass);
     if (me.kills > this.kills) { this.pop(`+${(me.kills - this.kills) * 50} XP · Eleme`); this.kills = me.kills; }
@@ -397,7 +401,15 @@ export class Meta {
 
   private act(a: string): void {
     if (a === 'retry') { this.flushCloud(); this.closeModals(); this.$('.mt-over').hidden = true; this.game.play(this.lastName, this.guard(this.lastSkin)); }
-    else if (a === 'menu') { this.flushCloud(); commitRun(this.lastScore); location.reload(); }
+    else if (a === 'menu') {
+      // Menüye dönüş de tek temiz başlangıç noktasından geçer: oyuncu ve tur
+      // geçici durumu (partiküller, uçan yemler, şoklar, kamera) burada
+      // bırakılır. Sayfa yenilenirken zaten yok olacak olsa da reload öncesi
+      // son karede artık çizilmesin diye açıkça temizlenir.
+      this.flushCloud(); commitRun(this.lastScore);
+      this.game.resetRound();
+      location.reload();
+    }
     else if (a === 'shop') { this.flushCloud(); this.shop(); }
     else if (a === 'prog') { this.flushCloud(); this.prog(); }
     else if (a === 'chest') this.chest();
@@ -1138,8 +1150,11 @@ this.paintChest({ label: r.label, color: r.color, rarity, coins: r.coins }, ns, 
     if (!s) return 0;
     return !this.owns('skin:' + s.id) ? 0 : skin;
   }
-  private applyFx(s: Snake | null): void {
-    if (s) setSnakeFx(s, fxById(this.save.eqFx)?.cfg ?? null);
+  private applyFx(_s: Snake | null): void {
+    // Market efektini oyuncuya HEMEN uygular (oyun sırasında tak/çıkar).
+    // Tur geçişinde (play/replay) bağ `Game.play` içinde yeniden kurulur ve
+    // kaldırıldığında skin efektine düşer; `_s` imza uyumu için duruyor.
+    this.game.setShopFx(fxById(this.save.eqFx)?.cfg ?? null);
   }
   private eqSkin(): number {
     const n = Number(localStorage.getItem('snakez.skin') || 0);

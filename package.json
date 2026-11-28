@@ -17,6 +17,7 @@
     "verify:food": "node scripts/verify-food.mjs",
     "verify:deathfood": "node scripts/verify-deathfood.mjs",
     "verify:deathfx": "node scripts/verify-deathfx.mjs",
+    "verify:replay": "node scripts/verify-replay.mjs",
     "verify:clash": "node scripts/verify-clash.mjs",
     "verify:runlog": "node scripts/verify-runlog.mjs",
     "verify:seo": "node scripts/verify-seo.mjs"

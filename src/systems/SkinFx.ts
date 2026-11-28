@@ -8,7 +8,7 @@
 // sprite (gradient her karede kurulmaz).
 import type { Snake } from '../entities/Snake.ts';
 import { TAU, rgba } from '../utils/MathUtils.ts';
-import { qGlow, qMax, qRate } from '../utils/settings.ts';
+import { fxCalm, qGlow, qMax, qRate } from '../utils/settings.ts';
 
 export interface HeadGlow {
   color: string;
@@ -139,6 +139,11 @@ const rnd2 = (r: [number, number]): number => r[0] + Math.random() * (r[1] - r[0
 /**
  * Yılanın efektini günceller ve çizer. `drawSpriteSnake` sonunda çağrılır.
  * İlk çağrıda (örn. menüdeki tek seferlik küçük önizleme) hiçbir şey doğmaz.
+ *
+ * Sakin modda (Efektler=Kapalı / reduced-motion) veya düşük kalitede
+ * (`qGlow() === 0`) parçacık ÜRETİLMEZ: bekleyenler de boşaltılır. Böylece
+ * "düşük kalite = parçacık yok" garantisi tek yerde durur ve tur geçişinde
+ * geriye artık kalmaz.
  */
 export function runSkinFx(
   cx: CanvasRenderingContext2D,
@@ -164,6 +169,16 @@ export function runSkinFx(
   st.lx = s.x;
   st.ly = s.y;
 
+  // Sakin mod (Efektler=Kapalı / reduced-motion) veya düşük kalite: parçacık
+  // ÜRETİLMEZ, birikmiş olan da boşaltılır. Baş parlaması parçacık değildir;
+  // qGlow>0 olduğu sürece aşağıda çizilmeye devam eder (kalite düşükte zaten
+  // kapalı). Böylece "düşük kalite / sakin = parçacık yok" garantisi tek yerde.
+  const noParts = fxCalm() || qGlow() <= 0;
+  if (noParts) {
+    st.parts.length = 0;
+    st.acc = 0;
+  }
+
   const bn = s.bn;
   const b = s.body;
   const pad = s.r * 5;
@@ -182,61 +197,68 @@ export function runSkinFx(
 
   // ── Doğur ──
   const parts = st.parts;
-  st.acc += dist * cfg.rate * qRate() * Math.sqrt(s.r / 10) * (s.boosting ? cfg.boostMul : 1);
-  let n = Math.floor(st.acc);
-  st.acc -= n;
-  if (n > 4) n = 4;
-  const cap = qMax();
-  for (let q = 0; q < n && parts.length < cap; q++) {
-    const fromTail = bn > 1 && Math.random() < cfg.tailShare;
-    let bx = s.x;
-    let by = s.y;
-    if (bn > 0) {
-      const i = fromTail ? bn - 1 : Math.min(bn - 1, Math.floor(Math.pow(Math.random(), cfg.bodyBias) * bn));
-      bx = b[i * 2];
-      by = b[i * 2 + 1];
+  if (!noParts) {
+    st.acc += dist * cfg.rate * qRate() * Math.sqrt(s.r / 10) * (s.boosting ? cfg.boostMul : 1);
+    let n = Math.floor(st.acc);
+    st.acc -= n;
+    if (n > 4) n = 4;
+    const cap = qMax();
+    for (let q = 0; q < n && parts.length < cap; q++) {
+      const fromTail = bn > 1 && Math.random() < cfg.tailShare;
+      let bx = s.x;
+      let by = s.y;
+      if (bn > 0) {
+        const i = fromTail ? bn - 1 : Math.min(bn - 1, Math.floor(Math.pow(Math.random(), cfg.bodyBias) * bn));
+        bx = b[i * 2];
+        by = b[i * 2 + 1];
+      }
+      const a = Math.random() * TAU;
+      const rad = s.r * (fromTail ? 0.15 + Math.random() * 0.6 : 0.7 + Math.random() * 1.2);
+      const cols = fromTail && cfg.tailColors ? cfg.tailColors : cfg.colors;
+      const col = cols[(Math.random() * cols.length) | 0];
+      parts.push({
+        x: bx + Math.cos(a) * rad,
+        y: by + Math.sin(a) * rad,
+        vx: (Math.random() * 2 - 1) * cfg.spread * s.r,
+        vy: -cfg.rise * s.r * (fromTail ? 1.4 : 1) + (Math.random() * 2 - 1) * cfg.spread * s.r,
+        age: 0,
+        life: rnd2(cfg.life),
+        sz: s.r * rnd2(cfg.size),
+        ph: Math.random() * TAU,
+        spr: Math.random() < cfg.sparkChance ? sparkSprite(col) : dotSprite(col),
+      });
     }
-    const a = Math.random() * TAU;
-    const rad = s.r * (fromTail ? 0.15 + Math.random() * 0.6 : 0.7 + Math.random() * 1.2);
-    const cols = fromTail && cfg.tailColors ? cfg.tailColors : cfg.colors;
-    const col = cols[(Math.random() * cols.length) | 0];
-    parts.push({
-      x: bx + Math.cos(a) * rad,
-      y: by + Math.sin(a) * rad,
-      vx: (Math.random() * 2 - 1) * cfg.spread * s.r,
-      vy: -cfg.rise * s.r * (fromTail ? 1.4 : 1) + (Math.random() * 2 - 1) * cfg.spread * s.r,
-      age: 0,
-      life: rnd2(cfg.life),
-      sz: s.r * rnd2(cfg.size),
-      ph: Math.random() * TAU,
-      spr: Math.random() < cfg.sparkChance ? sparkSprite(col) : dotSprite(col),
-    });
   }
 
   // ── Güncelle + çiz ──
-  cx.globalCompositeOperation = 'lighter';
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const p = parts[i];
-    p.age += dt;
-    if (p.age >= p.life) {
-      parts[i] = parts[parts.length - 1];
-      parts.pop();
-      continue;
+  if (parts.length > 0) {
+    cx.globalCompositeOperation = 'lighter';
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        parts[i] = parts[parts.length - 1];
+        parts.pop();
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      const t = p.age / p.life;
+      let al = t < 0.15 ? t / 0.15 : (1 - t) / 0.85;
+      if (cfg.twinkle) al *= 0.65 + 0.35 * Math.sin(p.age * 16 + p.ph);
+      const sz = p.sz * (cfg.shrink ? 1 - 0.55 * t : 0.7 + 0.3 * Math.sin(Math.PI * t));
+      cx.globalAlpha = al * 0.9;
+      cx.drawImage(p.spr, p.x - sz, p.y - sz, sz * 2, sz * 2);
     }
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    const t = p.age / p.life;
-    let al = t < 0.15 ? t / 0.15 : (1 - t) / 0.85;
-    if (cfg.twinkle) al *= 0.65 + 0.35 * Math.sin(p.age * 16 + p.ph);
-    const sz = p.sz * (cfg.shrink ? 1 - 0.55 * t : 0.7 + 0.3 * Math.sin(Math.PI * t));
-    cx.globalAlpha = al * 0.9;
-    cx.drawImage(p.spr, p.x - sz, p.y - sz, sz * 2, sz * 2);
+    cx.globalCompositeOperation = 'source-over';
   }
 
   // ── Baş parlaması (gözler / yüz) ──
-  // Kalite düşükse atlanır (qGlow 0).
+  // Kalite düşükse atlanır (qGlow 0). Parçacık yoksa bile parlama "lighter"
+  // ile çizilir (önceki karede composite sıfırlanmış olabilir).
   const g = cfg.headGlow;
   if (g && qGlow() > 0) {
+    cx.globalCompositeOperation = 'lighter';
     const pulse = 1 + g.pulse * Math.sin((now / 1000) * 6 + s.id);
     const gs = s.r * g.size * pulse;
     const hx = s.x + Math.cos(s.ang) * s.r * g.forward;
@@ -256,4 +278,28 @@ export function setSnakeFx(s: Snake, cfg: FxCfg | null): void {
 }
 export function getSnakeFx(s: Snake): FxCfg | undefined {
   return SNAKE_FX.get(s);
+}
+
+/**
+ * Yılanın partikül havuzunu boşaltır. Tur bittiğinde (ölüm/replay/menü) ve
+ * market efekti değiştiğinde çağrılır: eski efektin parçacıkları yeni turun
+ * ya da yeni efektin altında bir kare bile görünmez. Efekt BAĞI silinmez;
+ * onu `setSnakeFx(s, null)` yönetir.
+ */
+export function releaseSkinFx(s: Snake): void {
+  const st = STATES.get(s);
+  if (st) {
+    st.parts.length = 0;
+    st.acc = 0;
+    // Zaman/konum referansı da tazelenir: aradan geçen süre bir sonraki
+    // karede "dev mesafe" parçacık sağanağı üretmesin.
+    st.t = performance.now();
+    st.lx = s.x;
+    st.ly = s.y;
+  }
+}
+
+/** Teşhis: bir yılanın havuzunda bekleyen partikül sayısı (test/QA). */
+export function skinFxCount(s: Snake): number {
+  return STATES.get(s)?.parts.length ?? 0;
 }

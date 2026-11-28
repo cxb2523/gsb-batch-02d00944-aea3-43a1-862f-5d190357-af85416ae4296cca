@@ -202,6 +202,10 @@ export function resetDeathBudget(): void {
   sparkBudget = g <= 0 ? 0 : g < 1 ? 500 : 1200;
   spriteDraws = 0;
 }
+/** Teşhis: kare içi bütçe durumu (test/QA). Kare başında sıfırlanmış olmalı. */
+export function deathBudget(): { spark: number; sprites: number; cap: number } {
+  return { spark: sparkBudget, sprites: spriteDraws, cap: SPRITE_CAP };
+}
 function takeSpark(n = 1): boolean {
   if (sparkBudget < n) return false;
   sparkBudget -= n;

@@ -20,6 +20,9 @@ import { RunLog } from './menu/runlog.ts';
 import { commitRun } from './menu/storage.ts';
 import { Meta } from './meta/meta.ts';
 import { preloadSkinSprites } from './systems/SpriteSkins.ts';
+import { getSnakeFx, skinFxCount } from './systems/SkinFx.ts';
+import { deathBudget } from './systems/DeathFx.ts';
+import { fxCalm, qGlow, qMax, qRate } from './utils/settings.ts';
 
 // ── Arena ────────────────────────────────────────────────────────────────
 initFx();
@@ -84,10 +87,26 @@ const w = window as unknown as {
   advanceTime?: (ms: number) => void;
   __menu?: Menu;
   __poll?: number;
+  __diag?: () => Record<string, unknown>;
 };
 if (import.meta.env.DEV) {
   w.render_game_to_text = () => game.snapshot();
   w.advanceTime = (ms) => loop.advanceTime(ms);
   w.__menu = menu;
   w.__poll = poll;
+  // Teşhis: modül örneği uygulamayla AYNI (dinamik import kimlik sorunu yok).
+  w.__diag = () => {
+    const me = game.me;
+    return {
+      ...game.roundState(),
+      parts: me ? skinFxCount(me) : 0,
+      hasShopFx: me ? !!getSnakeFx(me) : false,
+      skin: me ? me.skin : -1,
+      budget: deathBudget(),
+      maxParts: qMax(),
+      calm: fxCalm(),
+      qGlow: qGlow(),
+      qRate: qRate(),
+    };
+  };
 }

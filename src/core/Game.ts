@@ -1,6 +1,6 @@
 import { BOTS, BOT_GAIN, FC, FOOD_N, FOOD_RATE, WR } from '../utils/Constants.ts';
 import { TAU, cellOf, ckey, rnd } from '../utils/MathUtils.ts';
-import { Camera } from './Camera.ts';
+import { Camera, targetZoom } from './Camera.ts';
 import { createSnake, resetSnakeIds } from '../entities/Snake.ts';
 import type { Snake } from '../entities/Snake.ts';
 import { FoodField } from '../entities/Food.ts';
@@ -13,6 +13,8 @@ import { drawSnakeBody, pelSprite, skinColorAt } from '../systems/RenderSystem.t
 import { SPRITE_K, deathFxFor, drawBurst, drawDeathFx, drawDeathSpriteFrame, drawShock, groundAngle, resetDeathBudget } from '../systems/DeathFx.ts';
 import { ensureDeathSprite } from '../systems/DeathSprites.ts';
 import type { Burst, Shock } from '../systems/DeathFx.ts';
+import { releaseSkinFx, setSnakeFx } from '../systems/SkinFx.ts';
+import type { FxCfg } from '../systems/SkinFx.ts';
 import { skinSpriteId } from '../entities/Skin.ts';
 import { fxCalm, qGlow } from '../utils/settings.ts';
 
@@ -60,6 +62,8 @@ export class Game {
   private shocks: Shock[] = [];
   /** Blue Dragon toplama parçacıkları (en fazla 160). */
   private bursts: Burst[] = [];
+  /** Market'ten takılan efekt; yeni doğan oyuncu yılanına uygulanır. */
+  private shopFx: FxCfg | null = null;
   private ringG: CanvasGradient | null = null;
   private pat: CanvasPattern | string = '#0e1424';
   private mm: HTMLCanvasElement;
@@ -205,9 +209,14 @@ export class Game {
 
   play(name: string, skin: number): void {
     window.clearTimeout(this.deathTimer);
+    // Replay ve menüden yeni tur aynı yoldan geçer: önce eski turun TÜM
+    // geçici durumu (partikül havuzları, uçan yemler, şoklar, kamera
+    // yakınlaşması) serbest bırakılır; sonra tek bir temiz başlangıç kurulur.
+    this.releaseRound();
     // Canlıyken yeniden çağrılırsa eski oyuncu hayalet kalırdı (çarpışan,
-    // isimsiz, bot olmayan yetim). Önce onu sessizce sahneden al.
-    if (this.me && this.me.alive) {
+    // isimsiz, bot olmayan yetim). Ölü ama henüz süzülmemiş oyuncu da aynı
+    // şekilde sahneden alınır: yeni turda eski gövde hiçbir karede görünmez.
+    if (this.me) {
       this.me.alive = false;
       this.snakes = this.snakes.filter((s) => s !== this.me);
     }
@@ -215,7 +224,16 @@ export class Game {
     const s = createSnake(name, skin, false, 10, pos.x, pos.y, Math.random() * TAU);
     this.me = s;
     this.snakes.push(s);
-    this.cam.snap(s.x, s.y);
+    // Yeni yılanın efekt kaynağı HER ZAMAN burada yeniden belirlenir:
+    // market efekti takılıysa o, değilse skinin kendi efekti (drawSpriteSnake
+    // içindeki `getSnakeFx(s) ?? sp.fx` zincirinin ilk halkası boş kalır ve
+    // skin efekti devreye girer). WeakMap anahtarı yeni nesne olduğundan
+    // eski yılanın bağı burada zaten yoktur; yine de açıkça yazmak
+    // "market efekti kaldırıldı -> skin efektine dön" geçişini garanti eder.
+    setSnakeFx(s, this.shopFx);
+    // Konum + zoom anında hedefe oturur: yeni tur eski turun yakınlaşmasıyla
+    // başlamaz (kamera ilk karelerde kaymış görünmez).
+    this.cam.reset(s.x, s.y, targetZoom(this.W, this.H, s.r));
     this.mx = this.W / 2 + Math.cos(s.ang) * 100;
     this.my = this.H / 2 + Math.sin(s.ang) * 100;
     this.lastSkinIdx = skin;
@@ -224,10 +242,70 @@ export class Game {
     this.timeScale = 1;
     this.shake = 0;
     this.deathAnchor = null;
+    // Kare bütçesi de yeni turla tazelenir: önceki turdan kalan sayaç
+    // yeni ölüm damlalarını "sprite tavanı aşıldı" noktasına düşürmesin.
+    resetDeathBudget();
   }
 
   replay(): void {
     this.play('Oyuncu', this.lastSkinIdx);
+  }
+
+  /**
+   * Market'ten efekt tak/çıkar. `null` = yalnızca skinin kendi efekti.
+   * Oyun sırasında değişirse mevcut yılanın partikül havuzu boşaltılır ki
+   * eski efektin parçacıkları yeni efektin altında görünmesin.
+   */
+  setShopFx(cfg: FxCfg | null): void {
+    this.shopFx = cfg;
+    const me = this.me;
+    if (!me) return;
+    setSnakeFx(me, cfg);
+    releaseSkinFx(me);
+  }
+
+  /** Yalnızca tercihi saklar; bağlı yılana dokunmaz (yeni tur kopyalar). */
+  setShopFxPreference(cfg: FxCfg | null): void {
+    this.shopFx = cfg;
+  }
+
+  /** Tur geçici durumunu serbest bırakır (yeni tur / menü dönüşü ortak yolu). */
+  private releaseRound(): void {
+    this.shocks.length = 0;
+    this.bursts.length = 0;
+    // Uçuştaki yemler bir yılana bağlıdır. Havuz da tamamen boşaltılır:
+    // nesneler eski yılana (`s`) güçlü referans tuttuğu için turdan tura
+    // taşınırsa ölü yılanı bellekte tutar. Boşaltmadan önce hâlâ yaşayan
+    // yılanların (botlar) uçuşta kalan kütlesi hesaba eklenir: kütle
+    // korunumu tur geçişinden etkilenmez.
+    for (const f of this.flying) {
+      const s = f.s;
+      if (s.alive) s.mass += f.v * (s.bot ? BOT_GAIN : 1);
+    }
+    this.flying.length = 0;
+    this.flyingPool.length = 0;
+    if (this.me) releaseSkinFx(this.me);
+    this.deathAnchor = null;
+    this.shake = 0;
+    this.timeScale = 1;
+    resetDeathBudget();
+  }
+
+  /**
+   * Menüye dönüş: oyuncuyu sahneden alır ve tur geçici durumunu temizler.
+   * Arena (botlar/yem) canlı kalır — menü arkasındaki izleyici arenadır.
+   */
+  resetRound(): void {
+    window.clearTimeout(this.deathTimer);
+    this.releaseRound();
+    const me = this.me;
+    if (me) {
+      me.alive = false;
+      this.snakes = this.snakes.filter((s) => s !== me);
+      this.me = null;
+    }
+    this.watch = null;
+    this.phase = 'playing';
   }
 
   private kill(s: Snake, killerId: number): void {
@@ -243,6 +321,10 @@ export class Game {
     // dahil); normal skinler klasik yem döker. Kütle/değer/sayı aynı.
     const me = this.me;
     const fx = deathFxFor(skinSpriteId(s.skin));
+    // Ölen yılanın kendi hareket partiküllerini HEMEN bırak: gövde artık
+    // çizilmese bile havuzda bekleyen parçacık kalmasın (tur geçişinde
+    // sıfırdan başlama garantisi).
+    releaseSkinFx(s);
     for (const p of pellets) this.food.addPellet(p.x, p.y, p.v, p.c, p.delay, this.time, false, fx, s.x, s.y);
     if (fx) {
       // Lazy sprite: takılı skinin dokusu arka planda yüklenir; gelene
@@ -325,9 +407,11 @@ export class Game {
               this.food.count--;
               if (p.reg) this.food.regular--;
               p.dead = true;
-              if (p.fx && !fxCalm()) {
-                // Toplama patlaması: tema renginde küçük parçacıklar (değer/kütle aynı).
-                const n = qGlow() <= 0 ? 1 : qGlow() < 1 ? 2 : 3;
+              // Toplama patlaması: tema renginde küçük parçacıklar (değer/kütle aynı).
+              // Sakin modda VEYA düşük kalitede parçacık üretilmez (bütçe de
+              // 0'dır); yem uçuşu ve kütle kazanımı değişmez.
+              if (p.fx && !fxCalm() && qGlow() > 0) {
+                const n = qGlow() < 1 ? 2 : 3;
                 for (let k = 0; k < n && this.bursts.length < 160; k++) {
                   this.bursts.push({ x: p.x, y: p.y, vx: rnd(-46, 46), vy: rnd(-110, -30), t0: this.time, life: rnd(0.35, 0.6), sd: Math.random(), fx: p.fx });
                 }
@@ -447,6 +531,11 @@ export class Game {
 
   render(dt: number): void {
     const cx = this.cx;
+    // Kare bütçesi HER kare başında burada yeniden hesaplanır (kalite
+    // değişimi canlı okunur). Sprite tavanı ve kıvılcım bütçesi böylece
+    // önceki kareden/turdan devir almaz: ölüm damlaları asla "tavan aşıldı"
+    // yüzünden topluca düz noktaya düşmez.
+    resetDeathBudget();
     let p = this.me && this.me.alive ? this.me : null;
     if (!p && this.deathAnchor) p = this.deathAnchor as unknown as Snake;
     if (!p) {
@@ -506,7 +595,6 @@ export class Game {
     const ix1 = cellOf(vx1, FC);
     const iy0 = cellOf(vy0, FC);
     const iy1 = cellOf(vy1, FC);
-    resetDeathBudget();
     for (let ix = ix0; ix <= ix1; ix++) {
       for (let iy = iy0; iy <= iy1; iy++) {
         const a = this.food.cells.get(ckey(ix, iy));
@@ -526,9 +614,10 @@ export class Game {
       }
     }
     if (!reduced) {
-      // Ölüm şokları + toplama parçacıkları (dünya uzayı).
+      // Ölüm şokları (halka) + toplama parçacıkları (dünya uzayı).
+      // Düşük kalitede kıvılcım/parçacık çizilmez (üretim de kapalı).
       for (const sh of this.shocks) drawShock(cx, sh.x, sh.y, z, this.time - sh.t0);
-      for (const b of this.bursts) drawBurst(cx, b, this.time - b.t0);
+      if (qGlow() > 0) for (const b of this.bursts) drawBurst(cx, b, this.time - b.t0);
     }
     for (const f of this.flying) {
       const q = f.r * 5.6 * (1 - 0.45 * f.t);
@@ -571,5 +660,26 @@ export class Game {
       origin: 'center 0,0 world coords, +x right +y down',
     };
     return JSON.stringify(payload);
+  }
+
+  /** Teşhis: tur geçici durumunun anlık ölçüsü (test/QA; oyun akışında kullanılmaz). */
+  roundState(): {
+    shocks: number;
+    bursts: number;
+    flying: number;
+    flyingPool: number;
+    phase: GamePhase;
+    meAlive: boolean;
+    shopFx: boolean;
+  } {
+    return {
+      shocks: this.shocks.length,
+      bursts: this.bursts.length,
+      flying: this.flying.length,
+      flyingPool: this.flyingPool.length,
+      phase: this.phase,
+      meAlive: !!(this.me && this.me.alive),
+      shopFx: this.shopFx !== null,
+    };
   }
 }
