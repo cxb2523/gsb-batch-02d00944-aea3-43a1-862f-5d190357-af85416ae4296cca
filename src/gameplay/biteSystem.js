@@ -16,13 +16,14 @@ export class BiteSystem {
     this.getEnv = getEnv;
     this.bobber = bobber;
     this.state = "idle"; // idle | waiting | window
-    this.zone = "shallow";
+    this.zone = null;
     this.t = 0;
     this.wait = 0;
     this.windowT = 0;
     this.fish = null;
     this.nibbles = [];
     this.nibbleEnd = 0;
+    this.paused = false;
   }
 
   begin(zone) {
@@ -30,6 +31,7 @@ export class BiteSystem {
     this.zone = zone;
     this.wait = rollBiteWait({ ...env, zone });
     this.t = 0;
+    this.windowT = 0;
     this.fish = null;
     this.state = "waiting";
     this.nibbles = [];
@@ -38,15 +40,42 @@ export class BiteSystem {
     if (chance(0.35)) this.nibbles.push(this.wait * randRange(0.7, 0.85));
   }
 
+  /**
+   * Hard reset: used by pause-independent state boundaries (travel, menu,
+   * new cast). Drops the depth zone and the rolled fish so nothing carries
+   * over to the next cast.
+   */
   cancel() {
     this.state = "idle";
+    this.zone = null;
     this.fish = null;
+    this.t = 0;
+    this.wait = 0;
+    this.windowT = 0;
+    this.nibbles = [];
+    this.nibbleEnd = 0;
     this.bobber.setDip(0);
+  }
+
+  /**
+   * Freeze/resume the dt-driven timers. While frozen, update() is a no-op so
+   * no bite, miss or landing event can fire and the remaining wait/window is
+   * preserved exactly across the pause.
+   */
+  setPaused(on) {
+    this.paused = !!on;
+  }
+
+  /** Seconds left in the current wait or hook window (0 when idle). */
+  get timeLeft() {
+    if (this.state === "waiting") return Math.max(0, this.wait - this.t);
+    if (this.state === "window") return Math.max(0, this.windowT);
+    return 0;
   }
 
   /** Player pressed during the window. Returns the hooked fish or null. */
   hookAttempt() {
-    if (this.state !== "window") return null;
+    if (this.paused || this.state !== "window") return null;
     const fish = this.fish;
     this.state = "idle";
     this.fish = null;
@@ -55,6 +84,8 @@ export class BiteSystem {
   }
 
   update(dt) {
+    if (this.paused || !(dt > 0)) return;
+
     if (this.state === "waiting") {
       this.t += dt;
 

@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { CONFIG } from "./data/config.js";
 import { LOCATION_BY_ID } from "./data/locationData.js";
-import { S, events, machine, Phase, isGameplayPhase } from "./state/gameState.js";
+import { S, events, machine, Phase, isGameplayPhase, MAP_OPEN_PHASES } from "./state/gameState.js";
 import { loadGame, saveGame, resetSave } from "./state/saveLoad.js";
 import { audio } from "./audio/audioManager.js";
 import { createCore } from "./core/scene.js";
@@ -29,6 +29,12 @@ import { lerp, randRange, projectToScreen } from "./utils/utils.js";
 // ---------------------------------------------------------------------------
 // boot
 // ---------------------------------------------------------------------------
+
+// Input hold state lives up here because clearCast() runs during boot and at
+// every cast boundary; the input handlers further down mutate these.
+let inputHeld = false;
+let waitingHoldT = 0;
+let spaceHeld = false;
 
 loadGame();
 
@@ -60,8 +66,10 @@ const catchCard = new CatchCard();
 const shopUI = new ShopUI(() => machine.set(Phase.IDLE));
 const journalUI = new JournalUI(() => machine.set(Phase.IDLE));
 const mapUI = new MapUI(
-  () => machine.set(Phase.IDLE),
+  () => closeMap(),
   (locId) => {
+    // travelling always lands in a clean idle state at the new spot
+    mapReturnPhase = null;
     travelTo(locId);
     machine.set(Phase.IDLE);
   }
@@ -104,9 +112,7 @@ function applySettings() {
 function travelTo(locId, silent = false) {
   const loc = LOCATION_BY_ID[locId] ?? LOCATION_BY_ID.lake;
   S.world.current = loc.id;
-  bite.cancel();
-  bobber.hide();
-  if (fight.active) fight.end();
+  clearCast();
   env.load(loc);
   casting.attachTo(env.playerSpot);
   rig.setAnchor(env.playerSpot);
@@ -114,6 +120,7 @@ function travelTo(locId, silent = false) {
   effects.setLocationAmbient(loc);
   audio.setAmbience(loc.ambience, gclock.segment);
   hud.updateLocation();
+  hud.setZone(null);
   events.emit("location", { id: loc.id });
   if (!silent) {
     saveGame();
@@ -121,19 +128,62 @@ function travelTo(locId, silent = false) {
   }
 }
 
+/**
+ * Cancels whatever the current cast is doing: the bite wait / hook window,
+ * the bobber (flight, float or retrieve), the fight, and the line target.
+ * Every state boundary (travel, menu, screen switch, new cast) goes through
+ * here so no wait timer, depth zone or rolled fish can leak into the next one.
+ */
+function clearCast() {
+  bite.cancel();
+  bobber.hide();
+  if (fight.active) fight.end();
+  casting.cancelCharge();
+  casting.setBend(0);
+  casting.setLineTension(0);
+  casting.setLineTarget(null);
+  inputHeld = false;
+  spaceHeld = false;
+  waitingHoldT = 0;
+}
+
 // ---------------------------------------------------------------------------
 // pause (an overlay flag, not a phase — resuming never re-enters a phase)
 // ---------------------------------------------------------------------------
 
 let paused = false;
+/** True while the Map (travel screen) overlay is up. */
+let mapOpen = false;
+/** Phase to return to when the map is closed without travelling. */
+let mapReturnPhase = null;
+
+/**
+ * Single source of truth for whether fishing clocks are frozen. They freeze
+ * while the Esc pause overlay is up and while the Map (travel screen) is open;
+ * everything that changes either condition calls this.
+ */
+function syncFreeze() {
+  const frozen = paused || mapOpen;
+  bobber.setPaused(frozen);
+  bite.setPaused(frozen);
+  fight.setPaused(frozen);
+  casting.setPaused(frozen);
+}
 
 function setPaused(on) {
-  if (paused === on) return;
   if (on && !isGameplayPhase(machine.current)) return;
   paused = on;
   if (on) {
     fight.setReeling(false);
-    inputHeld = false;
+  }
+  // A pause overlay always releases held input and resets the retrieve hold so
+  // neither a click that dismissed the overlay nor a stale hold leaks into the
+  // first resumed frame.
+  inputHeld = false;
+  spaceHeld = false;
+  waitingHoldT = 0;
+  syncFreeze();
+  if (on) {
     screens.showPause();
     saveGame();
   } else {
@@ -147,11 +197,9 @@ function setPaused(on) {
 
 machine.register(Phase.MENU, {
   enter() {
-    bite.cancel();
-    bobber.hide();
-    if (fight.active) fight.end();
-    casting.setBend(0);
-    casting.setLineTension(0);
+    // leaving gameplay always ends any cast and releases the pause freeze
+    setPaused(false);
+    clearCast();
     hud.hide();
     rig.setMode("menu");
     screens.showMenu(S.stats.catches > 0 || S.profile.money !== CONFIG.economy.startMoney || S.profile.level > 1);
@@ -160,14 +208,12 @@ machine.register(Phase.MENU, {
 
 machine.register(Phase.IDLE, {
   enter() {
+    setPaused(false);
     screens.hideAll();
     shopUI.close();
     journalUI.close();
     mapUI.close();
-    bite.cancel();
-    bobber.hide();
-    casting.setBend(0);
-    casting.setLineTension(0);
+    clearCast();
     rig.setMode("play");
     rig.setFocus(null);
     hud.show();
@@ -243,12 +289,28 @@ machine.register(Phase.JOURNAL, {
 
 machine.register(Phase.MAP, {
   enter() {
+    // The map is the travel screen, so it may be opened on top of a live cast.
+    // Freeze every fishing clock while it is up and remember where to return
+    // to: closing it just unfreezes (the cast carries on from where it was),
+    // while travelling cancels the old cast in travelTo().
+    mapReturnPhase = isGameplayPhase(machine.prev) ? machine.prev : Phase.IDLE;
+    mapOpen = true;
+    syncFreeze();
     mapUI.open();
   },
   exit() {
     mapUI.close();
+    mapOpen = false;
+    syncFreeze();
   },
 });
+
+/** Close the map and return to the phase that opened it (IDLE by default). */
+function closeMap() {
+  const back = mapReturnPhase && machine.is(Phase.MAP) ? mapReturnPhase : Phase.IDLE;
+  mapReturnPhase = null;
+  machine.set(back);
+}
 
 // ---------------------------------------------------------------------------
 // gameplay event wiring
@@ -331,10 +393,6 @@ casting.castMult = economy.getStats().castMult;
 // input
 // ---------------------------------------------------------------------------
 
-let inputHeld = false;
-let waitingHoldT = 0;
-let spaceHeld = false;
-
 function pressDown() {
   if (paused) return;
   audio.init();
@@ -373,6 +431,9 @@ function pressUp() {
 
 container.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
+  // While paused or a screen overlay is up, a click belongs to the overlay —
+  // do not latch it as a held cast/reel that would leak into the resume frame.
+  if (paused || mapOpen || !isGameplayPhase(machine.current)) return;
   inputHeld = true;
   waitingHoldT = 0;
   pressDown();
@@ -401,13 +462,15 @@ window.addEventListener("keydown", (e) => {
   switch (e.code) {
     case "Space":
       if (catchCard.active) return; // the card handles its own dismissal
+      // ignore Space that is just dismissing the pause/map overlay
+      if (paused || mapOpen || !isGameplayPhase(machine.current)) return;
       spaceHeld = true;
       inputHeld = true;
       waitingHoldT = 0;
       pressDown();
       break;
     case "KeyR":
-      if (!paused && machine.is(Phase.WAITING)) machine.set(Phase.RETRIEVING);
+      if (!paused && !mapOpen && machine.is(Phase.WAITING)) machine.set(Phase.RETRIEVING);
       break;
     case "KeyM":
       toggleScreen(Phase.MAP);
@@ -439,8 +502,18 @@ function toggleScreen(phase) {
   if (paused) return;
   if (machine.is(phase)) {
     audio.play("click");
-    machine.set(Phase.IDLE);
-  } else if (machine.is(Phase.IDLE)) {
+    if (phase === Phase.MAP) closeMap();
+    else machine.set(Phase.IDLE);
+    return;
+  }
+  if (mapOpen) return; // another screen can't stack on top of the map
+  // The map is the travel screen, so it may be opened while a bobber is out:
+  // it freezes the fishing timers and closing it resumes them untouched.
+  // Travelling from it cancels the interrupted cast. Other screens stay
+  // IDLE-only, and the map stays closed mid-flight/mid-fight so it can't be
+  // used to cheat past a landing or a reel.
+  const allowed = phase === Phase.MAP ? MAP_OPEN_PHASES.has(machine.current) : machine.is(Phase.IDLE);
+  if (allowed) {
     audio.init();
     audio.play("click");
     machine.set(phase);
@@ -462,8 +535,11 @@ function handleEscape() {
       break;
     case Phase.SHOP:
     case Phase.JOURNAL:
-    case Phase.MAP:
       machine.set(Phase.IDLE);
+      break;
+    case Phase.MAP:
+      // Esc closes the map like its close button: the frozen cast resumes.
+      closeMap();
       break;
     default:
       if (isGameplayPhase(machine.current)) setPaused(true);
@@ -552,7 +628,12 @@ function tick() {
   sky.update(gclock.hours, cloudFactor, currentLoc());
   effects.update(dt, camera, gclock.segment);
 
-  if (!paused) {
+  // Paused/map overlay: freeze every fishing clock. The bobber, bite and fight
+  // systems are not advanced at all, and each also ignores dt while its own
+  // paused flag is set, so nothing can fire a bite, miss, landing or snap
+  // behind the overlay. The rod/line are held where the freeze caught them.
+  const frozen = paused || mapOpen;
+  if (!frozen) {
     const aiming = phase === Phase.IDLE || phase === Phase.CHARGING;
     casting.update(dt, { aiming, previewVisible: aiming });
 
@@ -596,6 +677,11 @@ function tick() {
       default:
         break;
     }
+  } else {
+    // Frozen (Esc pause or map open): holding the rod/line still keeps the
+    // frozen bobber visually connected to the rod tip without advancing any
+    // clock, and hides the cast preview so it doesn't hover over the overlay.
+    casting.update(dt, {});
   }
 
   // the fishing line follows whatever is on the end of it
@@ -627,4 +713,18 @@ requestAnimationFrame(() => {
 });
 
 // small debug handle (used by automated smoke tests; harmless in production)
-window.TIDELINE = { S, machine, version: 1 };
+window.TIDELINE = {
+  S,
+  machine,
+  events,
+  version: 1,
+  systems: { bite, bobber, fight, casting, gclock, env },
+  travelTo,
+  setPaused,
+  get paused() {
+    return paused;
+  },
+  get mapOpen() {
+    return mapOpen;
+  },
+};

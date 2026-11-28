@@ -28,6 +28,7 @@ export class CastingSystem {
     this.swayT = 0;
     this.bend = 0;
     this.bendTarget = 0;
+    this.paused = false;
 
     this.buildRod();
     this.buildPreview();
@@ -86,6 +87,16 @@ export class CastingSystem {
     this.aimYaw = 0;
     this.targetYaw = 0;
     this.rig.rotation.y = 0;
+    this.lineTarget = null;
+    this.lineTension = 0;
+    this.bend = 0;
+    this.bendTarget = 0;
+  }
+
+  /** Freeze rod/line animation clocks while paused. Line target is kept so
+   *  the rope still connects the (frozen) tip to the (frozen) bobber. */
+  setPaused(on) {
+    this.paused = !!on;
   }
 
   tipPos() {
@@ -256,6 +267,14 @@ export class CastingSystem {
    * @param {object} opts { aiming, previewVisible }
    */
   update(dt, opts = {}) {
+    if (this.paused) {
+      // Hold the rod and line exactly where the pause caught them; only the
+      // trajectory preview is retracted so it doesn't float over the overlay.
+      this.preview.visible = false;
+      this.previewRing.visible = false;
+      this.updateLine();
+      return;
+    }
     if (opts.aiming) {
       const maxYaw = degToRad(CONFIG.cast.aimMaxYawDeg);
       this.targetYaw = lerp(-maxYaw, maxYaw, this.pointerX);

@@ -1,7 +1,7 @@
 // HUD: top bars, phase prompt, power meter, reel-fight overlay, bite
 // indicator, zone hint, toasts. Mostly event-driven off the shared bus.
 
-import { S, events, Phase } from "../state/gameState.js";
+import { S, events, Phase, MAP_OPEN_PHASES } from "../state/gameState.js";
 import { xpToNext, getEquipped, inventoryValue } from "../economy/economy.js";
 import { LOCATION_BY_ID } from "../data/locationData.js";
 import { formatMoney, hourToClock, clamp } from "../utils/utils.js";
@@ -74,7 +74,12 @@ export class HUD {
       this.setPrompt(PROMPTS[to] ?? "");
       this.prompt.classList.toggle("urgent", to === Phase.BITE);
       const idle = to === Phase.IDLE;
-      for (const b of this.buttons) b.disabled = !idle;
+      // Shop/journal stay idle-only; the map doubles as the travel screen and
+      // may be opened mid-cast so the player can change spots instead of being
+      // locked into a waiting bobber.
+      $("btn-map").disabled = !MAP_OPEN_PHASES.has(to);
+      $("btn-shop").disabled = !idle;
+      $("btn-journal").disabled = !idle;
       if (to === Phase.IDLE) this.setZone(null);
       if (to !== Phase.CHARGING) this.showPower(false);
       if (to !== Phase.REELING) this.showReel(false);

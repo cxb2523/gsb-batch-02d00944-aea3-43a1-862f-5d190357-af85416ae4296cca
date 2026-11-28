@@ -26,6 +26,7 @@ export class Bobber {
     this.dip = 0;
     this.dipTarget = 0;
     this.rippleTimer = 0;
+    this.paused = false;
     this.group = this.build();
     this.group.visible = false;
     scene.add(this.group);
@@ -74,8 +75,10 @@ export class Bobber {
     this.vel.copy(velocity);
     this.mode = "flying";
     this.flightT = 0;
+    this.floatT = 0;
     this.dip = 0;
     this.dipTarget = 0;
+    this.rippleTimer = 0;
     this.group.visible = true;
   }
 
@@ -84,14 +87,29 @@ export class Bobber {
   }
 
   startRetrieve() {
-    if (this.mode === "floating") this.mode = "retrieving";
+    if (this.mode === "floating") {
+      this.mode = "retrieving";
+      this.rippleTimer = 0;
+    }
   }
 
   hide() {
     this.mode = "hidden";
     this.group.visible = false;
+    this.vel.set(0, 0, 0);
+    this.flightT = 0;
+    this.floatT = 0;
     this.dip = 0;
     this.dipTarget = 0;
+    this.rippleTimer = 0;
+  }
+
+  /**
+   * Freeze/resume all bobber timing (flight arc, float sine, dips, retrieval)
+   * so a pause never skips the bobber forward or fires a landing event.
+   */
+  setPaused(on) {
+    this.paused = !!on;
   }
 
   land() {
@@ -106,6 +124,7 @@ export class Bobber {
   }
 
   update(dt) {
+    if (this.paused || !(dt > 0)) return;
     switch (this.mode) {
       case "flying": {
         this.flightT += dt;

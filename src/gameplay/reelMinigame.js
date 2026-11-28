@@ -18,9 +18,11 @@ export class ReelFight {
     this.audio = audio;
     this.active = false;
     this.phase = "idle"; // idle | fight | landing
+    this.fish = null;
     this.fishPoint = new THREE.Vector3();
     this.playerSpot = new THREE.Vector3();
     this.fishMesh = null;
+    this.paused = false;
   }
 
   /**
@@ -65,10 +67,20 @@ export class ReelFight {
     if (this.phase === "fight") this.reeling = on;
   }
 
+  /** Freeze/resume the fight clocks so a pause can't snap or land a fish. */
+  setPaused(on) {
+    this.paused = !!on;
+    if (on) this.reeling = false;
+  }
+
   end() {
     this.active = false;
     this.phase = "idle";
     this.reeling = false;
+    this.fish = null;
+    this.jump = null;
+    this.landing = null;
+    this.paused = false;
     if (this.fishMesh) {
       this.scene.remove(this.fishMesh);
       this.fishMesh = null;
@@ -139,7 +151,7 @@ export class ReelFight {
   // ---------- main update ----------
 
   update(dt) {
-    if (!this.active) return;
+    if (!this.active || this.paused || !(dt > 0)) return;
 
     if (this.phase === "landing") {
       this.updateLanding(dt);

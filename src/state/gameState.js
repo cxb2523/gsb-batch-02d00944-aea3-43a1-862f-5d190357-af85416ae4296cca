@@ -28,6 +28,11 @@ const GAMEPLAY_PHASES = new Set([
 
 export const isGameplayPhase = (p) => GAMEPLAY_PHASES.has(p);
 
+// Phases from which the Map (also the travel screen) may be opened on top of a
+// live cast: idle, waiting for a bite, or in the hook window. Never mid-flight
+// or mid-fight, where it could be used to skip a landing or a reel.
+export const MAP_OPEN_PHASES = new Set([Phase.IDLE, Phase.WAITING, Phase.BITE]);
+
 export class StateMachine {
   constructor() {
     this.defs = {};
