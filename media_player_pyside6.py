@@ -15,8 +15,9 @@ if os.name == 'nt':
 
 
 class VLCEventHandler(QObject):
-    end_reached = Signal()
-    error_occurred = Signal()
+    # 信号携带发出时所属的会话标识，槽函数据此丢弃过期会话的事件
+    end_reached = Signal(int)
+    error_occurred = Signal(int)
 
 
 class ClickableSlider(QSlider):
@@ -74,6 +75,11 @@ class MediaPlayer(QMainWindow):
         self.is_muted = False
         self.previous_volume = 50
         self.media_event_attached = False
+        # 每次加载媒体都会递增的会话标识；异步回调携带产生时的标识，
+        # 与当前标识不一致即视为过期事件直接忽略
+        self._session_id = 0
+        self._media_parsed_callback = None
+        self._closed = False
 
         try:
             self.instance = vlc.Instance('--quiet')
@@ -103,15 +109,24 @@ class MediaPlayer(QMainWindow):
             pass
 
     def _on_vlc_end_reached(self, event):
-        self.vlc_events.end_reached.emit()
+        # 在 VLC 回调线程记录事件产生时的会话标识
+        self.vlc_events.end_reached.emit(self._session_id)
 
     def _on_vlc_error(self, event):
-        self.vlc_events.error_occurred.emit()
+        self.vlc_events.error_occurred.emit(self._session_id)
 
-    def on_end_reached(self):
+    def _is_current_session(self, session):
+        return not self._closed and session == self._session_id
+
+    def on_end_reached(self, session):
+        if not self._is_current_session(session):
+            # 旧会话的结束事件，忽略，避免打断新文件的播放
+            return
         self.stop()
 
-    def on_error(self):
+    def on_error(self, session):
+        if not self._is_current_session(session):
+            return
         self.stop()
         QMessageBox.warning(self, "Playback Error", "An error occurred during playback.")
 
@@ -304,15 +319,25 @@ class MediaPlayer(QMainWindow):
         if self.media and self.media_event_attached:
             try:
                 em = self.media.event_manager()
-                em.event_detach(vlc.EventType.MediaParsedChanged, self.on_media_parsed)
+                em.event_detach(vlc.EventType.MediaParsedChanged, self._media_parsed_callback)
             except Exception:
                 pass
             self.media_event_attached = False
+        self._media_parsed_callback = None
 
     def load_file(self, filename):
         try:
-            self.mediaplayer.stop()
+            # 开启新会话：此后旧会话的解析/结束/错误回调全部失效
+            self._session_id += 1
+            session = self._session_id
 
+            # 先停止播放与界面刷新定时器，避免旧会话事件/定时器作用到新会话
+            self.timer.stop()
+            self.mediaplayer.stop()
+            self.playbutton.setText("Play")
+            self.is_paused = False
+
+            # 解除旧媒体事件后再释放旧媒体
             self.detach_media_events()
             if self.media:
                 self.media.release()
@@ -323,8 +348,12 @@ class MediaPlayer(QMainWindow):
 
             self.setWindowTitle(os.path.basename(filename))
 
+            # 解析回调绑定本次会话标识，过期会话的回调不再更新标题
+            self._media_parsed_callback = (
+                lambda event, s=session: self.on_media_parsed(event, s)
+            )
             event_manager = self.media.event_manager()
-            event_manager.event_attach(vlc.EventType.MediaParsedChanged, self.on_media_parsed)
+            event_manager.event_attach(vlc.EventType.MediaParsedChanged, self._media_parsed_callback)
             self.media_event_attached = True
 
             self.media.parse_with_options(vlc.MediaParseFlag.local, 0)
@@ -347,7 +376,10 @@ class MediaPlayer(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to load media file: {str(e)}")
 
-    def on_media_parsed(self, event):
+    def on_media_parsed(self, event, session):
+        if not self._is_current_session(session):
+            # 旧会话媒体的解析结果，忽略
+            return
         media = self.media
         if media:
             try:
@@ -355,7 +387,12 @@ class MediaPlayer(QMainWindow):
             except Exception:
                 return
             if title:
-                QTimer.singleShot(0, lambda t=title: self.setWindowTitle(t))
+                QTimer.singleShot(0, lambda t=title, s=session: self._apply_window_title(t, s))
+
+    def _apply_window_title(self, title, session):
+        # singleShot 延迟执行期间可能又加载了新文件，需再次校验会话
+        if self._is_current_session(session):
+            self.setWindowTitle(title)
 
     def set_volume(self, volume):
         self.mediaplayer.audio_set_volume(volume)
@@ -451,19 +488,29 @@ class MediaPlayer(QMainWindow):
             self.load_file(urls[0].toLocalFile())
 
     def closeEvent(self, event):
+        if self._closed:
+            # 重复关闭不报错，直接接受
+            event.accept()
+            return
+        self._closed = True
+        # 使所有待处理的会话回调失效
+        self._session_id += 1
         try:
             self.hide_timer.stop()
             self.timer.stop()
             self.detach_player_events()
+            self.detach_media_events()
             if self.mediaplayer:
                 self.mediaplayer.stop()
-            self.detach_media_events()
             if self.media:
                 self.media.release()
+                self.media = None
             if self.mediaplayer:
                 self.mediaplayer.release()
+                self.mediaplayer = None
             if self.instance:
                 self.instance.release()
+                self.instance = None
         except Exception:
             pass
         event.accept()
