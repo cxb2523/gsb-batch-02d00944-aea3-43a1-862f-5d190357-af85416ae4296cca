@@ -49,17 +49,19 @@ const props = defineProps<{
   currTool: Tool;
 }>();
 
-const { currTool } = props;
+// Reactive alias: always points at the current tool's live (reactive) object,
+// including after the parent switches tools.
+const currTool = computed(() => props.currTool);
 
 const powerPoints = computed(() =>
   Array(101)
     .fill(0)
-    .map((_, i) => [i, currTool.powerFunc(currTool.basePower, i)]),
+    .map((_, i) => [i, currTool.value.powerFunc(currTool.value.basePower, i)]),
 );
 const costPoints = computed(() =>
   Array(101)
     .fill(0)
-    .map((_, i) => [i, currTool.costFunc(currTool.baseCost, i)]),
+    .map((_, i) => [i, currTool.value.costFunc(currTool.value.baseCost, i)]),
 );
 
 const points = computed(() => ({

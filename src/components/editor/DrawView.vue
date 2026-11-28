@@ -64,7 +64,10 @@ const props = defineProps<{
   currTool: Tool;
 }>();
 
-const { currTool } = props;
+// Reactive alias: always points at the current tool's live (reactive) object,
+// including after the parent switches tools.
+const currTool = computed(() => props.currTool);
+
 const grid: Ref<HTMLDivElement | null> = ref(null);
 
 const { gridDims } = useGridView(grid);
@@ -72,29 +75,29 @@ const currIntensity = ref(0);
 
 const height = computed({
   get() {
-    return currTool.collisionMask.length;
+    return currTool.value.collisionMask.length;
   },
   set(value: number) {
     if (value < 1) return;
 
-    while (currTool.collisionMask.length > value) {
-      currTool.collisionMask.pop();
+    while (currTool.value.collisionMask.length > value) {
+      currTool.value.collisionMask.pop();
     }
 
-    while (currTool.collisionMask.length < value) {
-      currTool.collisionMask.push(new Array(width.value).fill(0));
+    while (currTool.value.collisionMask.length < value) {
+      currTool.value.collisionMask.push(new Array(width.value).fill(0));
     }
   },
 });
 
 const width = computed({
   get() {
-    return currTool.collisionMask[0].length;
+    return currTool.value.collisionMask[0].length;
   },
   set(value: number) {
     if (value < 1) return;
 
-    for (const r of currTool.collisionMask) {
+    for (const r of currTool.value.collisionMask) {
       while (r.length > value) r.pop();
       while (r.length < value) r.push(0);
     }
@@ -108,14 +111,14 @@ const cellEdgeLength = computed(() => {
 });
 
 function clearGrid() {
-  for (const row of currTool.collisionMask)
+  for (const row of currTool.value.collisionMask)
     for (let col = 0; col < row.length; col++) {
       row[col] = 0;
     }
 }
 
 function setIntensity(row: number, col: number) {
-  currTool.collisionMask[row][col] = currIntensity.value / SHADES;
+  currTool.value.collisionMask[row][col] = currIntensity.value / SHADES;
 }
 </script>
 

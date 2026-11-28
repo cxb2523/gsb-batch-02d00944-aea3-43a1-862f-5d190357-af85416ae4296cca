@@ -63,7 +63,10 @@ const props = defineProps<{
   currTool: Tool;
 }>();
 
-const { currTool } = props;
+// Reactive alias: always points at the current tool's live (reactive) object,
+// including after the parent switches tools.
+const currTool = computed(() => props.currTool);
+
 const grid: Ref<HTMLDivElement | null> = ref(null);
 
 const { gridDims } = useGridView(grid);
@@ -74,8 +77,8 @@ const showLeft = ref(true);
 const showRight = ref(true);
 
 const fullCollisionMask = computed(() => {
-  const mask = currTool.collisionMask;
-  const offset = currTool.offset;
+  const mask = currTool.value.collisionMask;
+  const offset = currTool.value.offset;
   const rowWidth =
     offset.x > -mask[0].length / 2
       ? (mask[0].length + offset.x) * 2 - 1

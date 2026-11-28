@@ -37,6 +37,8 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
+
 import { Technology } from "../../scripts/Core/Technology";
 import { TechnologyTree } from "../../scripts/Core/TechnologyTree";
 import { Tool } from "../../scripts/Core/Tool";
@@ -46,19 +48,21 @@ const props = defineProps<{
   techTree: TechnologyTree;
 }>();
 
-const { currTool, techTree } = props;
+// Reactive alias: always points at the current tool's live (reactive) object,
+// including after the parent switches tools.
+const currTool = computed(() => props.currTool);
 
 function findDependency(tech: Technology) {
-  return currTool.techDepends.find((td) => td.tech === tech);
+  return currTool.value.techDepends.find((td) => td.tech === tech);
 }
 
 function toggleTech(tech: Technology) {
-  const index = currTool.techDepends.findIndex((td) => td.tech === tech);
+  const index = currTool.value.techDepends.findIndex((td) => td.tech === tech);
 
   if (index >= 0) {
-    currTool.techDepends.splice(index, 1);
+    currTool.value.techDepends.splice(index, 1);
   } else {
-    currTool.techDepends.push({
+    currTool.value.techDepends.push({
       tech,
       level: 0,
     });

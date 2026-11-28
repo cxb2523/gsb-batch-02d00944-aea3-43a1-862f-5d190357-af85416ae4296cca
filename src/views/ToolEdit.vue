@@ -12,19 +12,15 @@
             {{ tabName[0].toUpperCase() + tabName.substring(1) }}
           </li>
           <li class="fill">
-            <button @click="addNew()">Create New</button>
-            <a :href="jsonBlobUrl" :download="ID + '.json'" class="button">
-              Export to JSON
-            </a>
+            <button @click="addNew(newId())">Create New</button>
+            <button class="button" @click="exportJson">Export to JSON</button>
           </li>
         </ul>
-        <keep-alive>
-          <component
-            :is="component[activeTab]"
-            :key="currToolId + activeTab"
-            :curr-tool="currTool"
-          />
-        </keep-alive>
+        <component
+          :is="component[activeTab]"
+          :key="currToolId + activeTab"
+          :curr-tool="currTool"
+        />
       </div>
 
       <div class="fields">
@@ -138,27 +134,29 @@
 
 <script setup lang="ts">
 import { v4 as uuidv4 } from "uuid";
-import { computed, reactive, Ref, ref, watch } from "vue";
 
 import MultiInput from "@/components/editor/MultiInput.vue";
 import NumberInput from "@/components/editor/NumberInput.vue";
-import { createGrowthFunction, FuncType } from "@/scripts/Core/Common";
+import { FuncType } from "@/scripts/Core/Common";
 
 import ChartView from "../components/editor/ChartView.vue";
 import DrawView from "../components/editor/DrawView.vue";
 import MaskView from "../components/editor/MaskView.vue";
 import TechDepends from "../components/editor/TechDepends.vue";
-import { TechnologyTree } from "../scripts/Core/TechnologyTree";
-import { Tool } from "../scripts/Core/Tool";
-import { ToolsInventory } from "../scripts/Core/ToolsInventory";
+import { TABS, useToolEditor } from "../scripts/editor/useToolEditor";
 
-const TABS = ["draw", "view", "chart"] as const;
 type EditorTabs = (typeof TABS)[number];
 
-const techTree = reactive(new TechnologyTree());
-const tools = reactive(new ToolsInventory(techTree));
-const currToolId = ref(tools.tools[0].id);
-const activeTab: Ref<EditorTabs> = ref("draw");
+const {
+  techTree,
+  tools,
+  currToolId,
+  currTool,
+  activeTab,
+  ID,
+  addNew,
+  exportTool,
+} = useToolEditor();
 
 const component = {
   draw: DrawView,
@@ -166,67 +164,24 @@ const component = {
   chart: ChartView,
 };
 
-function setTab(tab: "draw" | "view" | "chart") {
+function setTab(tab: EditorTabs) {
   activeTab.value = tab;
 }
 
-const ID = computed({
-  get() {
-    const m = tools.toolsMap;
-    return Object.keys(m).filter((k) => k == currToolId.value)[0] || "";
-  },
-  set(value: string) {
-    delete tools.toolsMap[ID.value];
-    tools.toolsMap[value] = currTool.value;
-  },
-});
-
-const currTool = computed(() => tools.toolsMap[currToolId.value]);
-
-const jsonBlobUrl = computed(() => {
-  const depends = currTool.value.techDepends.map((td) => ({
-    tech: techTree.keyFor(td.tech),
-    level: td.level,
-  }));
-
-  const tempTool = { ...currTool.value } as Record<string, unknown>;
-  tempTool["techDepends"] = depends;
-  delete tempTool["orientedColMasks"];
-  const textData = JSON.stringify(tempTool, null, 2);
-  const blobData = new Blob([textData], { type: "application/json" });
-  return window.URL.createObjectURL(blobData);
-});
-
-function addNew() {
-  const id = uuidv4().split("-")[0];
-  const newTool = new Tool(id, "New Tool", "", 0, 0, 0, [], false);
-
-  tools.toolsMap[id] = newTool;
-  tools.tools.push(newTool);
-  currToolId.value = id;
+function newId() {
+  return uuidv4().split("-")[0];
 }
 
-watch(
-  [
-    () => currTool.value.costFunctionType,
-    () => currTool.value.costCoefficients,
-  ],
-  ([funcType, coefficients]) => {
-    currTool.value.costFunc = createGrowthFunction(funcType, coefficients);
-  },
-  { deep: true },
-);
+function exportJson() {
+  const { url, filename } = exportTool();
 
-watch(
-  [
-    () => currTool.value.powerFunctionType,
-    () => currTool.value.powerCoefficients,
-  ],
-  ([funcType, coefficients]) => {
-    currTool.value.powerFunc = createGrowthFunction(funcType, coefficients);
-  },
-  { deep: true },
-);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
 </script>
 
 <style lang="scss">
