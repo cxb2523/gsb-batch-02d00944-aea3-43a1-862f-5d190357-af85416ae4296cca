@@ -34,6 +34,38 @@ const enum Brush {
 }
 
 /**
+ * Describes the material a live path was created with.
+ */
+interface PathMaterialInfo {
+    mode: Brush;
+    color: Color3;
+}
+
+/**
+ * Describes everything required to rebuild a path that was undone.
+ * Undo releases the mesh, its material and its scene observers, so the redo
+ * stack only keeps pure data: no scene resource is held by an undone path.
+ */
+interface UndonePath {
+    /**
+     * The flat list of points of the stroke (x0, y0, x1, y1...).
+     */
+    points: number[];
+    /**
+     * The radius used when the stroke started.
+     */
+    radius: number;
+    /**
+     * The brush mode used when the stroke started.
+     */
+    mode: Brush;
+    /**
+     * The pen color used when the stroke started.
+     */
+    color: Color3;
+}
+
+/**
  * The canvas is responsible to create and orchestrate all the resources
  * the ink platform would need (scene, camera...)
  */
@@ -45,12 +77,33 @@ export class InkCanvas {
     private readonly _particleSystem: ParticleSystem;
 
     private readonly _paths: PathMesh[];
-    private readonly _redoPaths: PathMesh[];
+
+    /**
+     * The strokes that were undone. Undo releases all their scene resources,
+     * so this stack only holds the data required to rebuild them on redo.
+     * The undo and redo stacks therefore never hold the same path at once.
+     */
+    private readonly _redoPaths: UndonePath[];
+
+    /**
+     * The material setup each live path was created with. Used to rebuild the
+     * material on redo and to release it on undo/clear.
+     */
+    private readonly _pathInfos: Map<PathMesh, PathMaterialInfo>;
 
     private _currentPath: Nullable<PathMesh> = null;
     private _currentSize: number;
     private _currentColor: Color3;
     private _currentMode: Brush;
+
+    /**
+     * Settings snapshot taken when the current stroke starts.
+     * A stroke must keep the settings it was started with even if the user
+     * changes the brush size/color/mode while drawing.
+     */
+    private _currentStrokeSize: number;
+    private _currentStrokeMode: Brush;
+    private _currentStrokeColor: Color3;
 
     /**
      * Creates an instance of an ink canvas associated to a html canvas element
@@ -63,10 +116,14 @@ export class InkCanvas {
         this._particleTextureURL = particleTextureURL;
         this._paths = [];
         this._redoPaths = [];
+        this._pathInfos = new Map<PathMesh, PathMaterialInfo>();
         this._currentPath = null;
         this._currentSize = 5;
         this._currentColor = Color3.White();
         this._currentMode = Brush.rainbow;
+        this._currentStrokeSize = this._currentSize;
+        this._currentStrokeMode = this._currentMode;
+        this._currentStrokeColor = this._currentColor.clone();
 
         this._scene = this._createScene(canvas);
         this._pointerNode = new Vector3(0, 0, 0);
@@ -95,12 +152,19 @@ export class InkCanvas {
             return;
         }
 
-        // Cleanup the redo list
+        // Cleanup the redo list: the undone paths can not be redone anymore
+        // so we release all their resources at the same time.
         this._redoPaths.length = 0;
 
+        // Snapshot the brush settings for the whole life of this stroke so
+        // that changing the size/color/mode mid stroke does not affect it.
+        this._currentStrokeSize = this._currentSize;
+        this._currentStrokeMode = this._currentMode;
+        this._currentStrokeColor = this._currentColor.clone();
+
         // Create the new path mesh and assigns its material
-        this._currentPath = this._createPath(this._scene.pointerX, this._scene.pointerY);
-        this._currentPath.material = this._createPathMaterial();
+        this._currentPath = this._createPath(this._scene.pointerX, this._scene.pointerY, this._currentStrokeSize);
+        this._currentPath.material = this._createPathMaterial(this._currentStrokeMode, this._currentStrokeColor);
 
         // Quick Optim
         this._currentPath.isPickable = false;
@@ -109,7 +173,8 @@ export class InkCanvas {
         this._currentPath.freezeWorldMatrix();
 
         // Starts the particles in rainbow mode
-        if (this._currentMode === Brush.rainbow) {
+        if (this._currentStrokeMode === Brush.rainbow) {
+            this._updateParticleEmitter();
             this._updateParticleSystem();
             this._particleSystem.start();
         }
@@ -127,7 +192,7 @@ export class InkCanvas {
         this._currentPath.addPointToPath(this._scene.pointerX, this._scene.pointerY);
 
         // Updates the particles in rainbow mode
-        if (this._currentMode === Brush.rainbow) {
+        if (this._currentStrokeMode === Brush.rainbow) {
             this._updateParticleSystem();
         }
     }
@@ -140,8 +205,16 @@ export class InkCanvas {
             return;
         }
 
-        // Adds the path to our undo list
+        // The path is complete: it does not need to be updated anymore.
+        this._currentPath.finalize();
+
+        // Adds the path to our undo list together with the settings it was
+        // created with (needed to rebuild it on redo).
         this._paths.push(this._currentPath);
+        this._pathInfos.set(this._currentPath, {
+            mode: this._currentStrokeMode,
+            color: this._currentStrokeColor.clone(),
+        });
 
         // Clear the current path
         this._currentPath = null;
@@ -154,34 +227,61 @@ export class InkCanvas {
      * Undo the latest created path
      */
     public undo(): void {
-        if (!this._currentPath && this._paths.length > 0) {
-            const path = this._paths.pop();
-            this._redoPaths.push(path);
-            this._scene.removeMesh(path);
+        if (this._currentPath || this._paths.length === 0) {
+            return;
         }
+
+        const path = this._paths.pop()!;
+        const info = this._pathInfos.get(path);
+
+        // Snapshot what is needed to rebuild the stroke, then release every
+        // resource the path occupies: GPU geometry, material, textures and the
+        // scene observers. Nothing is shared with the redo stack.
+        const undonePath: UndonePath = {
+            points: Array.from(path.points),
+            radius: path.radius,
+            mode: info ? info.mode : this._currentMode,
+            color: info ? info.color.clone() : this._currentColor.clone(),
+        };
+
+        this._pathInfos.delete(path);
+        path.dispose(false, true);
+
+        this._redoPaths.push(undonePath);
     }
 
     /**
      * Redo the latest undone path
      */
     public redo(): void {
-        if (!this._currentPath && this._redoPaths.length > 0) {
-            const path = this._redoPaths.pop();
-            this._paths.push(path);
-            this._scene.addMesh(path);
+        if (this._currentPath || this._redoPaths.length === 0) {
+            return;
         }
+
+        const undonePath = this._redoPaths.pop()!;
+
+        // Rebuild the path from its recorded data: it is a brand new mesh that
+        // only belongs to the undo stack.
+        const path = this._rebuildPath(undonePath);
+        this._paths.push(path);
+        this._pathInfos.set(path, {
+            mode: undonePath.mode,
+            color: undonePath.color,
+        });
     }
 
     /**
-     * Clear all the created path
+     * Clear all the created paths
      */
     public clear(): void {
-        if (!this._currentPath && this._paths.length > 0) {
-            let path: PathMesh;
-            while (path = this._paths.pop()) {
-                path.dispose();
-            }
+        if (this._currentPath) {
+            return;
         }
+
+        // Both the undo and redo stacks own their paths: both must be released.
+        // The redo stack only holds data, so dropping it is enough.
+        this._disposePaths(this._paths);
+        this._redoPaths.length = 0;
     }
 
     /**
@@ -189,7 +289,11 @@ export class InkCanvas {
      */
     public changeSize(size: number): void {
         this._currentSize = size;
-        this._particleSystem.createSphereEmitter(this._currentSize, 0.5);
+
+        // Keep the rainbow particles emission in sync with the brush size.
+        // It only affects the current drawing emission, never the path radius
+        // which stays the one used when the stroke started.
+        this._updateParticleEmitter();
     }
 
     /**
@@ -233,6 +337,10 @@ export class InkCanvas {
     }
 
     private _updateParticleSystem(): void {
+        if (!this._currentPath) {
+            return;
+        }
+
         // Update the current particle emitter
         this._pointerNode.x = this._scene.pointerX;
         this._pointerNode.y = this._scene.pointerY;
@@ -241,6 +349,69 @@ export class InkCanvas {
         getColorAtToRef(this._currentPath.totalLength, this._particleSystem.color2)
         getColorAtToRef(this._currentPath.totalLength, this._particleSystem.color1)
 
+    }
+
+    /**
+     * Syncs the particle emitter radius with the current brush size.
+     * Safe to call when no particle system exists yet.
+     */
+    private _updateParticleEmitter(): void {
+        if (!this._particleSystem) {
+            return;
+        }
+
+        this._particleSystem.createSphereEmitter(this._currentSize, 0.5);
+    }
+
+    /**
+     * Disposes a list of paths and clears it.
+     * @param paths defines the list of paths to release
+     */
+    private _disposePaths(paths: PathMesh[]): void {
+        while (paths.length > 0) {
+            const path = paths.pop()!;
+            this._disposePath(path);
+        }
+    }
+
+    /**
+     * Disposes a single path along with its material and textures.
+     * @param path defines the path to release
+     */
+    private _disposePath(path: PathMesh): void {
+        // Disposing the material and its textures prevents leaking one
+        // material/texture per stroke (and the rainbow shimmer observer).
+        path.dispose(false, true);
+
+        // Drop the settings recorded for this path.
+        this._pathInfos.delete(path);
+    }
+
+    /**
+     * Rebuilds a path from the data recorded when it was undone.
+     * The returned path is a brand new mesh, fully owned by the undo stack.
+     * @param undonePath defines the recorded path data
+     */
+    private _rebuildPath(undonePath: UndonePath): PathMesh {
+        const points = undonePath.points;
+        const startX = points.length >= 2 ? points[0] : this._scene.pointerX;
+        const startY = points.length >= 2 ? points[1] : this._scene.pointerY;
+
+        const path = this._createPath(startX, startY, undonePath.radius);
+        for (let i = 2; i < points.length; i += 2) {
+            path.addPointToPath(points[i], points[i + 1]);
+        }
+
+        path.material = this._createPathMaterial(undonePath.mode, undonePath.color);
+        path.material.freeze();
+        path.isPickable = false;
+        path.alwaysSelectAsActiveMesh = true;
+        path.freezeWorldMatrix();
+
+        // Upload the reconstructed geometry and stop per frame updates.
+        path.finalize();
+
+        return path;
     }
 
     private _createScene(canvas: HTMLCanvasElement): Scene {
@@ -322,7 +493,7 @@ export class InkCanvas {
         particleSystem.emitRate = 5000;
 
         // Emission Space
-        particleSystem.createSphereEmitter(this._currentSize, 0.3);
+        particleSystem.createSphereEmitter(this._currentSize, 0.5);
     
         // Speed
         particleSystem.minEmitPower = 70;
@@ -332,36 +503,36 @@ export class InkCanvas {
         return particleSystem;
     }
 
-    private _createPathMaterial(): Material {
-        // Creates a material for the path according to our current inking
-        // setup.
+    private _createPathMaterial(mode: Brush, color: Color3): Material {
+        // Creates a material for the path according to the inking
+        // setup of the stroke.
 
         if (this._debug) {
             const pathMaterial = createDebugMaterial("debugMaterial", this._scene);
             return pathMaterial;
         }
-    
-        if (this._currentMode === Brush.pen) {
-            const pathMaterial = createSimpleMaterial("pathMaterial", this._scene, this._currentColor);
+
+        if (mode === Brush.pen) {
+            const pathMaterial = createSimpleMaterial("pathMaterial", this._scene, color);
             return pathMaterial;
         }
-    
+
         const pathMaterial = createRainbowMaterial("pathMaterial", this._scene);
         return pathMaterial;
     }
 
-    private _createPath(x: number, y: number): PathMesh {
+    private _createPath(x: number, y: number, radius: number): PathMesh {
         // Creates a path mesh according to our current inking setup
 
         let options: Partial<PathBufferDataOptions> = {
-            radius: this._currentSize
+            radius: radius
         }
-    
+
         if (this._debug) {
             options.debounce = 1;
             options.roundness = 8;
         }
-    
+
         const path = new PathMesh('path', this._scene, x, y, options);
         return path;
     }

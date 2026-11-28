@@ -189,6 +189,22 @@ export class PathBufferData {
     }
 
     /**
+     * Gets the flat list of the points that were added to the path.
+     * The array holds x, y values interleaved (x0, y0, x1, y1...).
+     * It can be used to rebuild the exact same path from scratch.
+     */
+    public get points(): ReadonlyArray<number> {
+        return this._points;
+    }
+
+    /**
+     * Gets the radius used to build the path.
+     */
+    public get radius(): number {
+        return this._radius;
+    }
+
+    /**
      * Adds a new point to the path.
      * @param x defines the x coordinates of the path
      * @param y defines the x coordinates of the path

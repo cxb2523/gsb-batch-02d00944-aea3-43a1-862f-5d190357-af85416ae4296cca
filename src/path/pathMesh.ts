@@ -4,6 +4,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { DataBuffer } from "@babylonjs/core/Buffers/dataBuffer";
 import { Observer } from "@babylonjs/core/Misc/observable";
+import { Nullable } from "@babylonjs/core/types";
 import type { ThinEngine } from "@babylonjs/core/Engines/thinEngine";
 
 import "../engineExtensions/engine.bufferSubData";
@@ -16,7 +17,7 @@ import { PathBufferData, PathBufferDataOptions, PathBufferDataChanges } from "./
  * constructed gradually.
  */
 export class PathMesh extends Mesh {
-    private readonly _onBeforeRenderObserver: Observer<Scene>;
+    private _onBeforeRenderObserver: Nullable<Observer<Scene>> = null;
     private readonly _pathData: PathBufferData;
     private readonly _currentChanges: PathBufferDataChanges;
     private readonly _engine: ThinEngine;
@@ -26,6 +27,8 @@ export class PathMesh extends Mesh {
     private _indicesBuffer: DataBuffer;
     private _positionsBuffer: DataBuffer;
     private _distancesBuffer: DataBuffer;
+
+    private _isFinalized: boolean;
 
     /**
      * Instantiates a new path from its starting location.
@@ -50,14 +53,51 @@ export class PathMesh extends Mesh {
         }
         this._resetCurrentChanges();
 
+        this._isFinalized = false;
+
         this._pathData = new PathBufferData(options);
         this._pathData.addPointToPath(startPointX, startPointY);
 
         this._createGeometry();
 
-        this._onBeforeRenderObserver = scene.onBeforeRenderObservable.add(() => {
-            this._updateGeometry();
-        });
+        this._ensureUpdateObserver();
+    }
+
+    /**
+     * Gets whether or not the mesh resources have been released.
+     */
+    public get isReleased(): boolean {
+        return this.isDisposed();
+    }
+
+    /**
+     * Gets the flat list of points (x0, y0, x1, y1...) the path is made of.
+     * Used to rebuild an equivalent path once this one is disposed.
+     */
+    public get points(): ReadonlyArray<number> {
+        return this._pathData.points;
+    }
+
+    /**
+     * Gets the radius the path was created with.
+     */
+    public get radius(): number {
+        return this._pathData.radius;
+    }
+
+    /**
+     * Marks the path as complete so no more updates are required.
+     * Flushes the pending geometry changes and releases the render observer.
+     */
+    public finalize(): void {
+        if (this.isReleased || this._isFinalized) {
+            return;
+        }
+
+        // Make sure the very last points are uploaded before stopping updates.
+        this._updateGeometry();
+        this._isFinalized = true;
+        this._removeUpdateObserver();
     }
 
     /**
@@ -74,6 +114,10 @@ export class PathMesh extends Mesh {
      * @param y defines the y coordinates of the point
      */
     public addPointToPath(x: number, y: number): void {
+        if (this.isReleased || this._isFinalized) {
+            return;
+        }
+
         const changes = this._pathData.addPointToPath(x, y);
         this._currentChanges.indexStart = Math.min(this._currentChanges.indexStart, changes.indexStart);
         this._currentChanges.indexEnd = Math.max(this._currentChanges.indexEnd, changes.indexEnd);
@@ -89,9 +133,32 @@ export class PathMesh extends Mesh {
      * @param disposeMaterialAndTextures defines whether or not to dispose associated material and textures
      */
     public dispose(doNotRecurse?: boolean, disposeMaterialAndTextures?: boolean) {
-        this._scene.onBeforeRenderObservable.remove(this._onBeforeRenderObserver);
+        if (this.isReleased) {
+            return;
+        }
+
+        this._removeUpdateObserver();
 
         super.dispose(doNotRecurse, disposeMaterialAndTextures);
+    }
+
+    private _ensureUpdateObserver(): void {
+        if (this.isReleased || this._isFinalized || this._onBeforeRenderObserver) {
+            return;
+        }
+
+        this._onBeforeRenderObserver = this._scene.onBeforeRenderObservable.add(() => {
+            this._updateGeometry();
+        });
+    }
+
+    private _removeUpdateObserver(): void {
+        if (!this._onBeforeRenderObserver) {
+            return;
+        }
+
+        this._scene.onBeforeRenderObservable.remove(this._onBeforeRenderObserver);
+        this._onBeforeRenderObserver = null;
     }
 
     private _createGeometry(): void {

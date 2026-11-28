@@ -83,13 +83,21 @@ export function createRainbowMaterial(name: string, scene: Scene): ShaderMateria
     // On every 6 frames... because it looks ok, update our offset to provide
     // a glittery look
     let debounceShimmerValue = 0;
-    scene.onBeforeRenderObservable.add(() => {
+    const shimmerObserver = scene.onBeforeRenderObservable.add(() => {
         debounceShimmerValue++;
         debounceShimmerValue = debounceShimmerValue % 6;
         if (debounceShimmerValue === 0) {
             const time = PrecisionDate.Now / 10000 % 400;
             shaderMaterial.setFloat("offset", time);
         }
+    });
+
+    // The animation observer is tied to the material lifetime: as soon as the
+    // material is disposed (path removal, clear, redo stack cleanup...), it
+    // must stop observing the scene to avoid leaking observers and updating a
+    // dead shader.
+    shaderMaterial.onDisposeObservable.add(() => {
+        scene.onBeforeRenderObservable.remove(shimmerObserver);
     });
 
     return shaderMaterial;

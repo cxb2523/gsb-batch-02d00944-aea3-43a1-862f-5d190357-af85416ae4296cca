@@ -26,6 +26,12 @@ const debug = false;
 // Create our inking surface
 const inkCanvas = new InkCanvas(mainCanvas, "./assets/particle.png", debug);
 
+// Optionally expose the instance for manual debugging and automated checks.
+// Opt-in only (?inkDebug=1) so the regular demo page stays untouched.
+if (window.location.search.indexOf("inkDebug=1") !== -1) {
+    (<any>window).inkCanvas = inkCanvas;
+}
+
 // Timer Events
 setInterval(() => {
     fpsDiv.innerText = "FPS: " + inkCanvas.getFps().toFixed(2);
