@@ -238,7 +238,7 @@ export function mapPixels(this: SpriteContext, label: string, fn: (v: number) =>
 }
 
 /** Replace the selection's pixels with a whole-buffer filter result */
-export function applyFilter(this: SpriteContext, label: string, fn: (data: Uint32Array, mask: Mask | null, layer: number) => Uint32Array, cels: [number, number][] = [[this.layer, this.frame]]): void {
+export function applyFilter(this: SpriteContext, label: string, fn: (data: Uint32Array, mask: Mask | null, layer: number, frame: number) => Uint32Array, cels: [number, number][] = [[this.layer, this.frame]]): void {
   this.dropFloating();
   this.checkpoint(label);
   const done = new Set<Cel>();
@@ -247,7 +247,7 @@ export function applyFilter(this: SpriteContext, label: string, fn: (data: Uint3
     const cel = l?.cels[fi];
     if (!l || this.lockedDeep(li) || l.reference || !cel || done.has(cel)) continue;
     // Filters see the canvas; linked cels share the result through putCanvas
-    this.putCanvas(fn(this.canvasPixels(li, fi), this.mask, li), li, fi);
+    this.putCanvas(fn(this.canvasPixels(li, fi), this.mask, li, fi), li, fi);
     done.add(l.cels[fi]);
   }
   this.layers = this.layers.slice();

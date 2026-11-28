@@ -12,7 +12,7 @@ import { Dialog, FieldLabel, openDialog, Row, Section } from "~/ui/Dialog";
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import styled from "styled-components";
 
-import { applyFilter, toColor, filterTarget, SCOPES, type Scope } from "~/core/FilterOperations";
+import { applyFilter, toColor, scheduleFilterPreview, clearFilterPreview, SCOPES, type Scope } from "~/core/FilterOperations";
 export { applyFilter, toColor, SCOPES, type Scope } from "~/core/FilterOperations";
 
 const ChannelRow: FC<{ value: Channels; onChange: (c: Channels) => void; }> = ({ value, onChange }) => (
@@ -41,21 +41,20 @@ const FilterDialog: FC<{
   const [scope, setScope] = useState<Scope>(sprite.range ? 'range' : 'cel');
   const [preview, setPreview] = useState(true);
 
-  // Live preview of the current cel, recomputed shortly after the last change
+  // Live preview of the current cel, rebuilt through the same target builder
+  // as the final application; every change cancels the previous preview.
   useEffect(() => {
-    if (!preview) { state.filterPreview = null; return; }
-    if (!sprite.getCel()) return;
-    const cel = sprite.canvasPixels();
-    const t = setTimeout(() => {
-      state.filterPreview = { layer: sprite.layer, frame: sprite.frame, data: run(filterTarget(cel, sprite.layer), ch) };
-    }, 60);
-    return () => clearTimeout(t);
-  }, [preview, ch, ...deps]);
-  useEffect(() => () => { state.filterPreview = null; }, []);
+    if (!preview) { clearFilterPreview(); return; }
+    if (!sprite.getCel()) { clearFilterPreview(); return; }
+    scheduleFilterPreview(run, ch);
+    return () => clearFilterPreview();
+    // layer/frame are dependencies too: switching cels must not keep the old cel's preview
+  }, [preview, ch, sprite, sprite.layer, sprite.frame, ...deps]);
+  useEffect(() => () => { clearFilterPreview(); }, []);
 
   return (
     <Dialog title={title} onClose={close} submitLabel={t('common.apply')} onSubmit={() => {
-      state.filterPreview = null;
+      clearFilterPreview();
       applyFilter(title, run, scope, ch);
     }}>
       {children}

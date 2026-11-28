@@ -1203,7 +1203,7 @@ export class Sprite {
   }
 
   /** Replace the selection's pixels with a whole-buffer filter result */
-  applyFilter(label: string, fn: (data: Uint32Array, mask: Mask | null, layer: number) => Uint32Array, cels: [number, number][] = [[this.layer, this.frame]]): void {
+  applyFilter(label: string, fn: (data: Uint32Array, mask: Mask | null, layer: number, frame: number) => Uint32Array, cels: [number, number][] = [[this.layer, this.frame]]): void {
     return SelectionOperations.applyFilter.call(this.operationContext, label, fn, cels);
   }
 
