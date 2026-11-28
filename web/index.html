@@ -33,9 +33,29 @@
         // Lives in <head> and self-heals (re-injects on a tick) so it survives
         // any rebuild of <body>. Switches the server map for everyone via
         // `rcon changelevel`, calling the engine instance web/main.js exposes on
-        // window.__xash. Selection + switching state live on `window` so they
-        // survive a re-inject. Simple UX: instant search, current-map highlight,
-        // "switching…" feedback, Esc / backdrop / ✕ to close, touch-friendly.
+        // window.__xash.
+        //
+        // A switch is an observable, retryable, revertible chain — not a fixed
+        // 4-second guess:
+        //   idle --click--> switching   (grid + search locked, target marked →)
+        //     switching --engine confirms--> idle, panel closes, new map ✓
+        //     switching --timeout/refusal--> idle, old map ✓, retryable error
+        // "Engine confirms" means one of:
+        //   1. the engine's console output shows the level-change reconnect or a
+        //      refusal ("map doesn't exist"), captured by wrapping the engine's
+        //      own print callbacks (the bundle itself is untouched);
+        //   2. the engine's map identity (cl_levelshot_name, re-sent by the
+        //      server on every (re)connect) reads back as the target map;
+        //   3. the engine's `running` flag drops and then re-stabilises.
+        // A second click while switching — same map or a different one — never
+        // dispatches another command, and closing the panel never cancels a
+        // command that was already sent.
+        //
+        // State lives on window.__csMapState so it survives a re-inject AND is
+        // visible to the connection watchdog below, which must not mistake a
+        // deliberate map restart for a stuck connection.
+        // Existing UX is kept: instant search, current-map highlight, custom-map
+        // styling, Esc / backdrop / ✕ to close, touch-friendly targets.
         (function () {
             // Must match rcon_password in cstrike/server.cfg. Public on a LAN by design.
             var RCON_PW = 'cs16lan';
@@ -48,23 +68,84 @@
             ];
             var CUSTOM = ['cs_mansion']; // non-stock maps added via ./add-maps.sh
 
+            // How long the picker stays locked waiting for engine confirmation.
+            var SWITCH_TIMEOUT_MS = 12000;
+            var RUNNING_STABLE_MS = 900;       // stopped, then ran this long -> confirmed
+            var POLL_MS = 150;                 // poll interval while switching
+            var ID_QUERY_GAP_MS = 350;         // min gap between map-identity reads
+            var ID_QUERY_TIMEOUT_MS = 900;     // local console read should answer quickly
+            var RELOAD_ONLY_CONFIRM_MS = 2500; // reload seen but identity unreadable
+
+            function switchTimeout() {
+                var t = Number(window.__csMapSwitchTimeoutMs);
+                return (isFinite(t) && t > 0) ? t : SWITCH_TIMEOUT_MS;
+            }
+
+            // Shared with the connection watchdog (see its tick below). Everything
+            // that outlives a re-injected <body> lives here / on `window`.
+            var state = window.__csMapState;
+            if (!state) {
+                state = window.__csMapState = {
+                    phase: 'idle',          // 'idle' | 'switching'
+                    target: null,           // map we are switching to
+                    startedAt: 0,
+                    deadline: 0,
+                    attempt: 0,
+                    dispatchPhase: 'idle',  // 'idle' | 'password' | 'changelevel' | 'sent'
+                    sawReload: false,       // engine logged the level-change reconnect
+                    reloadAt: 0,
+                    sawStopped: false,      // engine reported running == false
+                    stableSince: 0,
+                    identityAvailable: false, // engine answered a map-identity read
+                    lastIdentity: '',
+                    baselineMap: '',        // map identity before the switch
+                    baselineReady: false,   // baselineMap has been read this attempt
+                    mapQueryPending: false,
+                    lastQueryAt: 0,
+                    error: null             // { map, message } after a timeout/refusal
+                };
+            } else {
+                // Fill in fields if an earlier version left a partial object.
+                var defaults = { dispatchPhase: 'idle', sawReload: false, sawStopped: false,
+                    identityAvailable: false, lastIdentity: '', baselineMap: '', baselineReady: false,
+                    mapQueryPending: false, lastQueryAt: 0, reloadAt: 0 };
+                for (var dk in defaults) if (!(dk in state)) state[dk] = defaults[dk];
+            }
+            window.__csSwitching = state.phase === 'switching';
+            window.__csPendingMap = state.phase === 'switching' ? state.target : null;
+
+            var watchTimer = null;
+
             function css(el, s) { for (var k in s) el.style[k] = s[k]; }
             function tiles() { return document.querySelectorAll('#cs-mapgrid .cs-maptile'); }
+            function isOpen() {
+                var o = document.getElementById('cs-mapmenu');
+                return !!(o && o.style.display === 'flex');
+            }
 
             function closePicker() {
                 var o = document.getElementById('cs-mapmenu');
                 if (o) o.style.display = 'none';
                 var b = document.getElementById('cs-mapbtn');
                 if (b) { try { b.focus(); } catch (e) {} }
+                // Deliberately does NOT touch a switch in flight: closing the
+                // panel only hides the UI, it never cancels a dispatched command.
             }
             window.__csMapClose = closePicker;
 
-            // Highlight the currently-/last-selected map; reset the rest.
+            // Highlight the last CONFIRMED map; a map being switched to gets a
+            // distinct pending marker and only becomes the highlight once the
+            // engine confirms.
             function applyHighlight() {
-                var sel = window.__csSelectedMap, t = tiles();
+                var sel = window.__csSelectedMap;
+                var pending = state.phase === 'switching' ? state.target : null;
+                var t = tiles();
                 for (var i = 0; i < t.length; i++) {
                     var el = t[i], name = el.getAttribute('data-map'), custom = el.getAttribute('data-custom') === '1';
-                    if (name === sel) {
+                    if (pending && name === pending) {
+                        css(el, { background: '#33291a', color: '#f6b265', borderColor: '#f6b265' });
+                        el.textContent = '→ ' + name;
+                    } else if (name === sel) {
                         css(el, { background: '#3a3320', color: '#f6b265', borderColor: '#f6b265' });
                         el.textContent = '✓ ' + name;
                     } else {
@@ -74,33 +155,428 @@
                 }
             }
 
+            // Lock/unlock the grid + search, and mirror the state for the watchdog.
             function setSwitching(on) {
+                on = !!on;
+                state.phase = on ? 'switching' : 'idle';
+                window.__csSwitching = on;
+                window.__csPendingMap = on ? state.target : null;
+
                 var t = tiles();
                 for (var i = 0; i < t.length; i++) {
-                    t[i].disabled = on; t[i].style.opacity = on ? '.45' : '1'; t[i].style.pointerEvents = on ? 'none' : 'auto';
+                    t[i].disabled = on;
+                    t[i].setAttribute('aria-disabled', on ? 'true' : 'false');
+                    t[i].style.opacity = on ? '.45' : '1';
+                    t[i].style.pointerEvents = on ? 'none' : 'auto';
                 }
-                var s = document.getElementById('cs-mapsearch'); if (s) s.disabled = on;
+                var s = document.getElementById('cs-mapsearch');
+                if (s) s.disabled = on;
+                var o = document.getElementById('cs-mapmenu');
+                if (o) o.setAttribute('data-switching', on ? '1' : '0');
+                var p = document.getElementById('cs-mappanel');
+                if (p) p.setAttribute('aria-busy', on ? 'true' : 'false');
+            }
+
+            function renderStatus() {
+                var status = document.getElementById('cs-mapstatus');
+                if (!status) return;
+                while (status.firstChild) status.removeChild(status.firstChild);
+
+                if (state.phase === 'switching') {
+                    status.style.display = 'block';
+                    status.style.color = '#f6b265';
+                    status.textContent = 'Switching to ' + state.target + '… waiting for the server to confirm.';
+                    return;
+                }
+                if (state.error) {
+                    var err = state.error;
+                    status.style.display = 'block';
+                    status.style.color = '#ff9a8a';
+                    var msg = document.createElement('span');
+                    msg.textContent = err.message;
+                    status.appendChild(msg);
+                    var retry = document.createElement('button');
+                    retry.type = 'button';
+                    retry.id = 'cs-mapretry';
+                    retry.textContent = 'Retry';
+                    css(retry, { marginLeft: '8px', padding: '3px 12px', background: 'none',
+                        color: '#f6b265', border: '1px solid #f6b265', borderRadius: '999px',
+                        font: '600 12px Arial, sans-serif', cursor: 'pointer' });
+                    retry.onclick = function () { switchMap(err.map); };
+                    status.appendChild(retry);
+                    return;
+                }
+                status.style.display = 'none';
+                status.textContent = '';
+            }
+
+            function readRunning() {
+                try { return !!(window.__xash && window.__xash.running); } catch (e) { return false; }
+            }
+
+            // The engine instance is exposed on window.__xash; the bundle is never
+            // touched. Its wrapper forwards every engine console line to
+            // opts.module.print/printErr, so wrapping those gives us a read-only
+            // tap on what the engine reports (reconnect notices, rcon refusals,
+            // cvar readbacks). If the wrapper's options are missing we fill in a
+            // minimal module; if they are frozen we fall back to the wrapper's own
+            // waitLog/getCVar helpers (see requestMapIdentity).
+            function installEngineTap(x) {
+                if (!x) return false;
+                if (x.__csMapTap) return true;
+                var mod;
+                try {
+                    if (!x.opts) x.opts = {};
+                    mod = x.opts.module;
+                    if (!mod || typeof mod !== 'object') { mod = {}; x.opts.module = mod; }
+                } catch (e) { return false; }
+                var prevPrint = mod.print, prevErr = mod.printErr;
+                function tap(prev) {
+                    return function () {
+                        try { onEngineLine(String(arguments[0])); } catch (e) {}
+                        if (typeof prev === 'function') return prev.apply(this, arguments);
+                    };
+                }
+                var tapPrint = tap(prevPrint), tapErr = tap(prevErr);
+                try {
+                    mod.print = tapPrint;
+                    mod.printErr = tapErr;
+                } catch (e) { return false; }
+                // Verify it stuck (frozen/non-writable options fail silently in
+                // sloppy mode) — callers use this to choose the fallback channel.
+                if (mod.print !== tapPrint) return false;
+                try { x.__csMapTap = true; } catch (e) { /* still usable */ }
+                return true;
+            }
+
+            function isFailureLine(l) {
+                return /bad rcon_password/.test(l) ||
+                    /rcon.{0,20}password.{0,40}(invalid|incorrect|wrong|bad|denied)/.test(l) ||
+                    /changelevel: .{0,90}(invalid|not supported|doesn'?t exist)/.test(l) ||
+                    /your map .{0,40} differs from the server/.test(l) ||
+                    /server use invalid protocol/.test(l) ||
+                    /server connection timed out/.test(l) ||
+                    /(couldn'?t|could not|can'?t|cannot|unable to|failed to).{0,40}(load|start|switch).{0,20}(map|level)/.test(l) ||
+                    /(unknown|invalid|bad|no such) (map|level)/.test(l);
+            }
+
+            // Engine-side evidence that a level change really started. On a
+            // multiplayer changelevel the server tells clients to reconnect, which
+            // the client prints as "Server changing, reconnecting" / "
+            // reconnecting...". A spawn line is handled separately below because
+            // it names the actual map.
+            function isReloadLine(l) {
+                return /server changing, reconnecting|server disconnected, reconnecting|(^|\s)reconnecting\.\.\./.test(l);
+            }
+
+            // The map named by a server spawn line ("Spawn Server: <map> [spot]").
+            // Parsed rather than substring-matched: map names nest (`de_dust`
+            // inside `de_dust2`), so only the exact token counts.
+            function spawnedMap(l) {
+                var m = /spawn server:\s*([a-z0-9_\-]+)/i.exec(l);
+                return m ? m[1].toLowerCase() : '';
+            }
+
+            // `cl_levelshot_name` is re-sent by the server (serverdata) on every
+            // (re)connect as levelshots/<map>_<aspect>, so it is an engine-owned
+            // readback of the map the client is actually on. Asking for the cvar
+            // prints it into the engine console (a local read, no extra traffic).
+            function parseMapIdentity(v) {
+                var m = /levelshots\/([A-Za-z0-9_\-]+?)_(?:4x3|16x9)/i.exec(v || '');
+                return m ? m[1].toLowerCase() : '';
+            }
+
+            function captureIdentityLine(line) {
+                var m = /"cl_levelshot_name"\s+is\s+"([^"]*)"/i.exec(line);
+                if (!m) return false;
+                // Only consume answers to *our* query; the wrapper's waitLog path
+                // (which resolves just before this tap runs) clears the flag first,
+                // so the same answer is not counted twice.
+                if (!state.mapQueryPending) return true;
+                state.mapQueryPending = false;
+                if (acceptIdentity(parseMapIdentity(m[1]))) state.identityAvailable = true;
+                return true;
+            }
+
+            // Common sink for a map-identity reading, whichever path produced it.
+            // The first reading after a switch starts is the *before* state; it
+            // anchors "what changed" for the rest of that attempt. Returns whether
+            // a usable map name was parsed.
+            function acceptIdentity(map) {
+                if (!map) return false;
+                state.lastIdentity = map;
+                if (state.phase === 'switching' && state.target) {
+                    if (!state.baselineReady) {
+                        state.baselineMap = map;
+                        state.baselineReady = true;
+                    } else {
+                        onMapIdentity(map);
+                    }
+                } else if (!state.baselineReady) {
+                    // Outside a switch this is simply the map the client is on;
+                    // remember it so the next switch has a "before" to compare to.
+                    state.baselineMap = map;
+                    state.baselineReady = true;
+                }
+                return true;
+            }
+
+            // Arm a one-shot watcher for the engine's level-change notice. In this
+            // build the dedicated server is remote, so the browser only sees the
+            // client side: the server sends `reconnect`, and the client logs
+            // "reconnecting...". The wrapper's log-wait hook sees every engine line
+            // even if our print tap cannot be installed, so it is a useful backup
+            // for the reload signal (the tap's isReloadLine checks do the same).
+            function armReloadWatch() {
+                var x = window.__xash;
+                if (!x || x.__csMapTap || typeof x.waitLog !== 'function') return;
+                var attempt = state.attempt;
+                var p;
+                // Matches the client's "reconnecting..." and the server's
+                // "Server changing, reconnecting" / "Server disconnected,
+                // reconnecting" lines — all mean a level/connection restart.
+                try { p = x.waitLog('reconnecting', null, switchTimeout()); } catch (e) { return; }
+                if (!p || typeof p.then !== 'function') return;
+                p.then(function () {
+                    if (state.attempt !== attempt || state.phase !== 'switching') return;
+                    // Only count a reload observed *after* our changelevel was sent.
+                    if (state.dispatchPhase !== 'changelevel' && state.dispatchPhase !== 'sent') return;
+                    if (!state.sawReload) { state.sawReload = true; state.reloadAt = Date.now(); }
+                }, function () { /* timed out; not fatal */ });
+            }
+
+            // Ask the engine what map it is on. Both channels are local reads —
+            // no network traffic:
+            //   * a plain console cvar readback, captured by our print tap;
+            //   * the engine wrapper's own log-wait helper as a fallback, which
+            //     registers its matcher before sending the query.
+            function requestMapIdentity(markAsBaseline) {
+                var x = window.__xash;
+                if (!x || typeof x.Cmd_ExecuteString !== 'function') return;
+                if (markAsBaseline) {
+                    state.baselineReady = false;
+                    state.baselineMap = '';
+                }
+                state.mapQueryPending = true;
+                state.lastQueryAt = Date.now();
+                requestMapIdentityOnce(x);
+            }
+
+            function requestMapIdentityOnce(x) {
+                // Primary: a plain console readback, captured by our print tap —
+                // cheap, and it cannot accumulate log-waiters in the wrapper.
+                // Fallback (tap could not be installed): the wrapper's own log-wait
+                // helper, which registers its matcher before sending the query.
+                if (!x.__csMapTap && typeof x.waitLog === 'function') {
+                    var attempt = state.attempt;
+                    var wp;
+                    try { wp = x.waitLog('"cl_levelshot_name" is', 'cl_levelshot_name', 600); } catch (e) { wp = null; }
+                    if (wp && typeof wp.then === 'function') {
+                        wp.then(function (line) {
+                            if (state.attempt !== attempt || !state.mapQueryPending) return;
+                            var m = /"cl_levelshot_name"\s+is\s+"([^"]*)"/i.exec(String(line || ''));
+                            if (!m) return;
+                            state.mapQueryPending = false;
+                            if (acceptIdentity(parseMapIdentity(m[1]))) state.identityAvailable = true;
+                        }, function () { /* timeout — poll again */ });
+                        return;
+                    }
+                }
+                try { x.Cmd_ExecuteString('cl_levelshot_name'); } catch (e) { /* tap may still see it */ }
+            }
+
+            function onEngineLine(line) {
+                if (captureIdentityLine(line)) return;   // identity answer handled
+                if (state.phase !== 'switching' || !state.target) return;
+                var l = line.toLowerCase();
+                // Refusals can only follow our changelevel; ignore anything the
+                // engine prints while we are still just setting the password.
+                if (state.dispatchPhase !== 'changelevel' && state.dispatchPhase !== 'sent') return;
+
+                if (isFailureLine(l)) {
+                    failAttempt('Couldn\'t switch to ' + state.target + ' — the server refused it. Check the map and try again.');
+                    return;
+                }
+                // Strongest engine signal: the server spawned the target map.
+                // A spawn of some *other* map is a real, unexpected change.
+                var spawn = spawnedMap(l);
+                if (spawn) {
+                    if (spawn === state.target.toLowerCase()) {
+                        confirmSwitch(state.target);
+                    } else {
+                        failAttempt('The server switched to ' + spawn + ' instead of ' + state.target + '. Try again.');
+                    }
+                    return;
+                }
+                if (isReloadLine(l) && !state.sawReload) {
+                    state.sawReload = true;
+                    state.reloadAt = Date.now();
+                }
+            }
+
+            function onMapIdentity(map) {
+                if (!map || state.phase !== 'switching' || !state.target) return;
+                var target = state.target.toLowerCase();
+                var changed = state.baselineReady && map !== state.baselineMap;
+                if (map === target) {
+                    // The readback proves the engine is on the target map only if
+                    // a level change was observed (a changelevel re-sends
+                    // serverdata, i.e. the reload/reconnect line) or the identity
+                    // actually changed from what it was before we asked. Merely
+                    // re-reading the old name is NOT proof — the map may be the
+                    // one we were already on because the switch never happened.
+                    if (state.sawReload || state.sawStopped || changed) {
+                        confirmSwitch(state.target);
+                    }
+                    return;
+                }
+                // The readback changed from the pre-switch value to a third map.
+                // A change in this cvar can only come from new serverdata, i.e. a
+                // real (re)connect — so the server went somewhere we did not ask
+                // for. Surface it instead of hanging until the timeout.
+                if (changed) {
+                    failAttempt('The server switched to ' + map + ' instead of ' + state.target + '. Try again.');
+                }
+            }
+
+            function startWatch() {
+                if (watchTimer) clearInterval(watchTimer);
+                watchTimer = setInterval(pollAttempt, POLL_MS);
+            }
+
+            function stopWatch() {
+                if (watchTimer) clearInterval(watchTimer);
+                watchTimer = null;
+            }
+
+            function pollAttempt() {
+                if (state.phase !== 'switching') { stopWatch(); return; }
+                var now = Date.now();
+                var running = readRunning();
+                var x = window.__xash;
+                if (x) installEngineTap(x); // in case the engine appeared late
+
+                // Confirmation path 3: the engine dropped (restart/reconnect) and
+                // has been running again, stably, since. The WASM main loop often
+                // stays alive across a remote changelevel, so paths 1-2 normally
+                // win first.
+                if (!running) {
+                    state.sawStopped = true;
+                    state.stableSince = 0;
+                } else if (state.sawStopped) {
+                    if (!state.stableSince) state.stableSince = now;
+                    else if (now - state.stableSince >= RUNNING_STABLE_MS) {
+                        confirmSwitch(state.target);
+                        return;
+                    }
+                }
+
+                // If a local cvar read never answered, don't let it wedge the
+                // polling loop; retry on the normal cadence.
+                if (state.mapQueryPending && now - state.lastQueryAt > ID_QUERY_TIMEOUT_MS) {
+                    state.mapQueryPending = false;
+                }
+                // Confirmation path 2: poll the engine's map readback once the
+                // command has had time to take effect, and immediately after a
+                // reconnect was seen.
+                if (!state.mapQueryPending && now - state.lastQueryAt >= ID_QUERY_GAP_MS &&
+                    (state.sawReload || now - state.startedAt > 700)) {
+                    requestMapIdentity();
+                }
+
+                // If the engine showed the reconnect but no identity readback ever
+                // works, the reload itself is still engine-side confirmation.
+                if (state.sawReload && !state.identityAvailable &&
+                    now - state.reloadAt >= RELOAD_ONLY_CONFIRM_MS) {
+                    confirmSwitch(state.target);
+                    return;
+                }
+
+                if (now >= state.deadline && state.phase === 'switching') {
+                    failAttempt('Couldn\'t switch to ' + state.target + ' — the server didn\'t confirm within ' +
+                        Math.round(switchTimeout() / 1000) + 's. Try again.');
+                }
+            }
+
+            function confirmSwitch(target) {
+                if (state.phase !== 'switching' || !target) return;
+                stopWatch();
+                var wasOpen = isOpen();
+                state.target = null;
+                state.dispatchPhase = 'idle';
+                state.sawReload = false;
+                state.error = null;
+                setSwitching(false);
+                window.__csSelectedMap = target; // only now does the highlight move
+                applyHighlight();
+                renderStatus();
+                if (wasOpen) closePicker();
+            }
+
+            function failAttempt(message) {
+                if (state.phase !== 'switching') return;
+                stopWatch();
+                var target = state.target;
+                state.target = null;
+                state.dispatchPhase = 'idle';
+                state.sawReload = false;
+                state.error = { map: target, message: message };
+                setSwitching(false);             // unlock so the player can retry
+                applyHighlight();                // original highlight stays
+                renderStatus();
             }
 
             function switchMap(name) {
-                if (window.__csSwitching) return; // guard against double-fire
-                window.__csSelectedMap = name;
-                applyHighlight();
+                if (!name) return;
+                // One switch in flight at a time: a second click — same map or a
+                // different one — must never dispatch another command.
+                if (state.phase === 'switching') return;
+
                 var x = window.__xash;
-                if (x && x.Cmd_ExecuteString) {
-                    x.Cmd_ExecuteString('rcon_password ' + RCON_PW);
-                    x.Cmd_ExecuteString('rcon changelevel ' + name);
+                if (!x || typeof x.Cmd_ExecuteString !== 'function') {
+                    state.error = { map: name, message: 'Can\'t switch to ' + name + ' — the game engine isn\'t ready yet. Try again in a moment.' };
+                    applyHighlight();
+                    renderStatus();
+                    return;
                 }
-                window.__csSwitching = true;
-                setSwitching(true);
-                var status = document.getElementById('cs-mapstatus');
-                if (status) { status.textContent = 'Switching to ' + name + '…  (takes a few seconds)'; status.style.display = 'block'; }
-                setTimeout(function () {
-                    window.__csSwitching = false;
-                    setSwitching(false);
-                    var st = document.getElementById('cs-mapstatus'); if (st) st.style.display = 'none';
-                    closePicker();
-                }, 4000);
+
+                state.attempt++;
+                state.target = name;
+                state.startedAt = Date.now();
+                state.deadline = state.startedAt + switchTimeout();
+                state.dispatchPhase = 'idle';
+                state.sawReload = false;
+                state.sawStopped = !readRunning();
+                state.stableSince = 0;
+                state.mapQueryPending = false;
+                state.lastQueryAt = 0;
+                state.baselineMap = '';
+                state.baselineReady = false;
+                state.identityAvailable = false;
+                state.error = null;
+
+                installEngineTap(x);
+                armReloadWatch();     // engine-side "reconnecting..." if available
+                setSwitching(true);   // lock before sending: no double dispatch
+                applyHighlight();     // target gets "→"; confirmed map keeps "✓"
+                renderStatus();
+
+                try {
+                    // Anchor the "before" map first, so a readback only counts as
+                    // confirmation once it has actually changed (or a reload was
+                    // observed). A read of a local cvar — no network traffic.
+                    requestMapIdentity(true);
+                    state.dispatchPhase = 'password';
+                    x.Cmd_ExecuteString('rcon_password ' + RCON_PW);
+                    if (state.phase !== 'switching') return;
+                    state.dispatchPhase = 'changelevel';
+                    x.Cmd_ExecuteString('rcon changelevel ' + name);
+                    state.dispatchPhase = 'sent';
+                } catch (e) {
+                    failAttempt('Couldn\'t switch to ' + name + ' — the engine rejected the command. Try again.');
+                    return;
+                }
+                startWatch();
             }
 
             function filterMaps() {
@@ -120,9 +596,19 @@
                 if (!o) return;
                 o.style.display = 'flex';
                 if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
+                // Reset the search synchronously (a deferred reset could wipe the
+                // first keystroke of someone who starts typing immediately), then
+                // focus once the panel is laid out.
+                var s = document.getElementById('cs-mapsearch');
+                if (s) { s.value = ''; filterMaps(); }
+                // Keep showing a switch that is still in flight, and any retryable
+                // error, instead of pretending the panel is fresh.
+                setSwitching(state.phase === 'switching');
+                applyHighlight();
+                renderStatus();
                 setTimeout(function () {
-                    var s = document.getElementById('cs-mapsearch');
-                    if (s) { s.value = ''; filterMaps(); try { s.focus(); } catch (e) {} }
+                    if (!isOpen()) return;
+                    if (state.phase !== 'switching') { try { if (s) s.focus(); } catch (e) {} }
                 }, 0);
             }
 
@@ -148,6 +634,7 @@
                 overlay.onclick = function (e) { if (e.target === overlay) closePicker(); };
 
                 var panel = document.createElement('div');
+                panel.id = 'cs-mappanel';
                 panel.setAttribute('role', 'dialog');
                 panel.setAttribute('aria-modal', 'true');
                 panel.setAttribute('aria-label', 'Choose a map');
@@ -199,6 +686,8 @@
 
                 var status = document.createElement('div');
                 status.id = 'cs-mapstatus';
+                status.setAttribute('role', 'status');
+                status.setAttribute('aria-live', 'polite');
                 css(status, { display: 'none', color: '#f6b265', font: '600 14px Arial, sans-serif', padding: '2px 2px 12px' });
 
                 var gridEl = document.createElement('div');
@@ -216,6 +705,7 @@
                         borderRadius: '8px', padding: '11px 8px', cursor: 'pointer', fontSize: '13px',
                         transition: 'background .12s, border-color .12s' });
                     m.onmouseover = function () {
+                        if (state.phase === 'switching') return;
                         if (m.getAttribute('data-map') !== window.__csSelectedMap) { m.style.background = '#383838'; m.style.borderColor = '#f6b265'; }
                     };
                     m.onmouseout = function () { applyHighlight(); };
@@ -240,7 +730,12 @@
 
                 document.body.appendChild(btn);
                 document.body.appendChild(overlay);
+                // A re-injected body starts unlocked; restore whatever the shared
+                // state says so a switch in flight stays locked and visible.
+                setSwitching(state.phase === 'switching');
                 applyHighlight();
+                renderStatus();
+                if (state.phase === 'switching') startWatch();
             }
 
             function tick() {
@@ -328,11 +823,28 @@
         // clearly stalled. It auto-hides the instant the engine starts
         // (window.__xash.running) or the download completes, so a slow but still-
         // progressing first load never triggers it.
+        //
+        // A map switch also stops the engine while the server restarts, which is
+        // expected — NOT a connection failure. The picker publishes its state on
+        // window.__csMapState, so while a switch is in flight the watchdog stays
+        // quiet; once the switch ends, if the engine still hasn't come back it
+        // takes over again after a grace period.
         (function () {
             var STALL_MS = 12000;    // no forward progress for this long ...
             var MIN_WAIT_MS = 25000; // ... and at least this long since page load
+            var RECOVERY_GRACE_MS = 10000; // after a map switch ends, wait this long
+                                           // for the engine to come back before nagging
             var start = Date.now();
             var lastValue = -1, lastAdvance = start, dismissed = false;
+            var wasSwitching = false; // saw a map switch in flight last tick
+            var switchEnded = false;  // a switch finished; engine must come back
+
+            // Timing knobs, overridable for local test pages that fake window.__xash.
+            function cfg(name, fallback) {
+                var o = window.__csWatchdogConfig;
+                var v = o && Number(o[name]);
+                return (isFinite(v) && v >= 0) ? v : fallback;
+            }
 
             function css(el, s) { for (var k in s) el.style[k] = s[k]; }
 
@@ -389,8 +901,32 @@
                 // The engine sets #progress opacity to 0 the moment assets are ready.
                 var complete = !!(bar && bar.style.opacity === '0');
 
+                // The map picker publishes its switch state on window.__csMapState.
+                // A changelevel legitimately takes the game down for a few seconds,
+                // so while a switch is in flight this panel must stay quiet.
+                var st = window.__csMapState;
+                var switching = !!(st && st.phase === 'switching');
+                if (switching) {
+                    wasSwitching = true;
+                    lastAdvance = Date.now(); // the stall clock restarts after the switch
+                    overlay.style.display = 'none';
+                    return;
+                }
+                if (wasSwitching) {
+                    // The switch just ended. Give the engine a grace period to
+                    // come back before treating the silence as a real failure,
+                    // and let the panel speak again even if it was dismissed
+                    // earlier (this is a new failure episode).
+                    wasSwitching = false;
+                    switchEnded = !running;
+                    if (switchEnded) { dismissed = false; lastAdvance = Date.now(); }
+                }
+                if (switchEnded && running) switchEnded = false;
+
                 // Healthy: engine started or the download finished — never nag.
-                if (running || complete) { overlay.style.display = 'none'; return; }
+                // After a map switch, "download finished" is no longer proof of
+                // health: the engine itself must be back up.
+                if (running || (complete && !switchEnded)) { overlay.style.display = 'none'; return; }
 
                 // Is the download still moving forward? (Reset the stall clock if so.)
                 var v = bar ? Number(bar.value) || 0 : 0;
@@ -400,7 +936,13 @@
 
                 var now = Date.now();
                 // Show only after a real wait AND no forward progress for a while.
-                var stalled = (now - start >= MIN_WAIT_MS) && (now - lastAdvance >= STALL_MS);
+                // A switch that just ended gets an extra grace period first.
+                if (switchEnded && now - lastAdvance < cfg('RECOVERY_GRACE_MS', RECOVERY_GRACE_MS)) {
+                    overlay.style.display = 'none';
+                    return;
+                }
+                var stalled = (now - start >= cfg('MIN_WAIT_MS', MIN_WAIT_MS)) &&
+                    (now - lastAdvance >= cfg('STALL_MS', STALL_MS));
                 overlay.style.display = stalled ? 'flex' : 'none';
             }
 

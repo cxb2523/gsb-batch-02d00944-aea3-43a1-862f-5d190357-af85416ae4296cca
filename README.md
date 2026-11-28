@@ -83,6 +83,15 @@ then click the **🗺 Maps** button at the top and choose a map. It switches the
 (Internally it sends `rcon changelevel` over the existing connection; the RCON password
 lives in `cstrike/server.cfg` and is intentionally public on a LAN.)
 
+The switch is confirmed, not guessed: the picker locks the grid and search and marks the
+target while it waits, then closes and highlights the new map only once the engine
+confirms the change (a level-change/reconnect notice from the engine, the engine's own
+map readback, or the engine dropping and re-stabilising). If it is not confirmed within
+~12 s, or the server refuses the map, the picker unlocks, keeps the old highlight and
+offers **Retry**. A second click while switching never sends another command, closing
+the panel does not cancel a switch already sent, and the "Still connecting" watchdog
+stays quiet during a switch but takes over again if the engine does not come back.
+
 **Default map at boot.** Edit `command:` in `docker-compose.yml`
 (`["+map", "de_dust2", "+maxplayers", "16"]`) and run `./start.sh`.
 
@@ -116,7 +125,11 @@ never modified:
   it reaches the engine. The engine's own in-game menu renders as a black screen in this
   build (its TTF fonts are missing), so we suppress it; the browser still releases the
   mouse, which reveals the map picker instead. The picker lives in `<head>` and
-  self-heals, because the engine rebuilds `<body>` on load.
+  self-heals, because the engine rebuilds `<body>` on load. Its switch state machine
+  (`window.__csMapState`) reads engine-side evidence only — the engine's console output,
+  its `cl_levelshot_name` map readback and its `running` flag — and shares that state
+  with the connection watchdog, so a deliberate map restart is never reported as a
+  stuck connection.
 - **`web/main.js`** — **generated** by `./prepare-client.sh`; a one-line patch exposing
   the engine instance on `window.__xash` so the picker can call `rcon changelevel`.
 - **`proxy/nginx.conf`** — a small nginx reverse-proxy sidecar (added in `docker-compose.yml`)
