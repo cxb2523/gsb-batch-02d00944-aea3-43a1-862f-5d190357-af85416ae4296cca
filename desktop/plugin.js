@@ -296,7 +296,7 @@ const paletteFor = dark => {
   }
 }
 
-function readPalette() {
+function readPalette(night = document.documentElement.classList.contains('dark')) {
   const probe = document.createElement('i')
   probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none'
   document.body.append(probe)
@@ -304,7 +304,7 @@ function readPalette() {
   pixel.canvas.width = pixel.canvas.height = 1
   const out = {}
 
-  for (const [key, css] of Object.entries(paletteFor(document.documentElement.classList.contains('dark')))) {
+  for (const [key, css] of Object.entries(paletteFor(night))) {
     probe.style.color = ''
     probe.style.color = css
     // The computed colour may be color(srgb …) or oklch(…); the 2D canvas turns any of them into bytes.
@@ -348,13 +348,23 @@ function createStage() {
 
   document.body.prepend(canvas)
 
+  // The shader program and its vertex buffer are built as one unit and torn down
+  // together, so a lost context never leaves a stale program behind. Every piece
+  // is looked up again after a restore: WebGL objects do not survive a context loss.
   let program = null
+  let buffer = null
   let locations = {}
-  let palette = readPalette()
+  let night = document.documentElement.classList.contains('dark')
+  let palette = readPalette(night)
   let raf = 0
   let last = 0
-  let start = performance.now()
+  // Scene time accumulates only while the animation is actually running, so a
+  // hidden window, a lost context or a stretch of reduced motion does not make the
+  // scene jump ahead when it resumes.
+  let clock = 0
+  let clockAt = 0
   let lost = false
+  let destroyed = false
   let pointer = 0
   let pointerTarget = 0
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -366,36 +376,62 @@ function createStage() {
 
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       console.warn(`[${PLUGIN.id}] aurora shader:`, gl.getShaderInfoLog(shader))
+      gl.deleteShader(shader)
       return null
     }
 
     return shader
   }
 
+  // Drop whatever the last build created. Safe on a live context; on a lost one
+  // the objects are already invalid, and delete* is a spec no-op, so the calls are
+  // harmless either way.
+  const release = () => {
+    if (program) {
+      gl.deleteProgram(program)
+      program = null
+    }
+
+    if (buffer) {
+      gl.deleteBuffer(buffer)
+      buffer = null
+    }
+
+    locations = {}
+  }
+
   const build = () => {
+    release()
+
     const vs = compile(gl.VERTEX_SHADER, VERTEX)
     const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT)
 
     if (!vs || !fs) {
-      program = null
+      if (vs) gl.deleteShader(vs)
+      if (fs) gl.deleteShader(fs)
       return
     }
 
-    program = gl.createProgram()
-    gl.attachShader(program, vs)
-    gl.attachShader(program, fs)
-    gl.bindAttribLocation(program, 0, 'aPos')
-    gl.linkProgram(program)
+    const linked = gl.createProgram()
+    gl.attachShader(linked, vs)
+    gl.attachShader(linked, fs)
+    gl.bindAttribLocation(linked, 0, 'aPos')
+    gl.linkProgram(linked)
+    // The program keeps its own reference to each shader; these can go now.
+    gl.deleteShader(vs)
+    gl.deleteShader(fs)
 
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.warn(`[${PLUGIN.id}] aurora program:`, gl.getProgramInfoLog(program))
-      program = null
+    if (!gl.getProgramParameter(linked, gl.LINK_STATUS)) {
+      console.warn(`[${PLUGIN.id}] aurora program:`, gl.getProgramInfoLog(linked))
+      gl.deleteProgram(linked)
       return
     }
 
+    program = linked
     gl.useProgram(program)
     // One triangle that covers the viewport.
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    buffer = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
@@ -404,19 +440,43 @@ function createStage() {
     )
   }
 
+  // Re-read the root element. Called for every theme/mode/accent change, and once
+  // more after a context restore — so a change that happened while the context was
+  // lost is picked up before the next frame instead of replaying the old snapshot.
+  const sync = () => {
+    night = document.documentElement.classList.contains('dark')
+    palette = readPalette(night)
+  }
+
+  // Scene time is the running total, current frame included. It only advances
+  // while an animation frame is pending, which is exactly when it should.
+  const sceneTime = now => {
+    if (raf && clockAt) {
+      return clock + Math.max(0, now - clockAt) / 1000
+    }
+
+    return clock
+  }
+
   const draw = now => {
-    if (!program || lost) {
+    if (!program || lost || destroyed) {
       return
     }
 
+    // Belt and braces: if the mode flipped without the observer having run yet,
+    // read the palette now rather than paint one frame in the old colours.
+    if (document.documentElement.classList.contains('dark') !== night) {
+      sync()
+    }
+
     // reduced motion holds one moment, picked so no shooting star is in flight
-    const t = motion.matches ? 38 : ((now - start) / 1000) * SCENE.speed
+    const t = motion.matches ? 38 : sceneTime(now) * SCENE.speed
     pointer += (pointerTarget - pointer) * 0.08
     gl.viewport(0, 0, canvas.width, canvas.height)
     gl.uniform2f(locations.uRes, canvas.width, canvas.height)
     gl.uniform1f(locations.uTime, t)
     gl.uniform1f(locations.uPointer, pointer)
-    gl.uniform1f(locations.uNight, document.documentElement.classList.contains('dark') ? 1 : 0)
+    gl.uniform1f(locations.uNight, night ? 1 : 0)
     gl.uniform1f(locations.uMoon, moonPhase(new Date()))
 
     for (const key of UNIFORMS) {
@@ -436,10 +496,20 @@ function createStage() {
     canvas.height = rows
     canvas.style.width = `${columns * snapped}px`
     canvas.style.height = `${rows * snapped}px`
-    draw(performance.now())
+
+    // Repaint at the new size, unless a still is not wanted right now: a hidden
+    // window paints on the visibility handler, and a lost context has no program.
+    if (!lost && !destroyed && !document.hidden) {
+      draw(performance.now())
+    }
   }
 
   const tick = now => {
+    if (destroyed || lost) {
+      raf = 0
+      return
+    }
+
     raf = requestAnimationFrame(tick)
 
     if (now - last >= 1000 / SCENE.fps - 2) {
@@ -448,15 +518,37 @@ function createStage() {
     }
   }
 
+  // Fold the running frame clock into the scene clock. Called while the loop is
+  // still marked running (raf set), before it is cancelled.
+  const stopClock = now => {
+    if (raf && clockAt) {
+      clock += Math.max(0, now - clockAt) / 1000
+    }
+
+    clockAt = 0
+  }
+
+  // One scheduler for every reason the picture may or may not move: hidden window,
+  // reduced motion, a lost context, or being torn down. Reduced motion holds one
+  // still frame; a hidden window stops the loop entirely and resumes on show.
   const play = () => {
+    const now = performance.now()
+    stopClock(now)
     cancelAnimationFrame(raf)
     raf = 0
+    last = 0
 
-    if (!motion.matches && !document.hidden) {
-      raf = requestAnimationFrame(tick)
-    } else {
-      draw(performance.now())
+    if (destroyed || lost || document.hidden) {
+      return
     }
+
+    if (motion.matches) {
+      draw(now)
+      return
+    }
+
+    clockAt = now
+    raf = requestAnimationFrame(tick)
   }
 
   const onPointer = event => {
@@ -464,13 +556,23 @@ function createStage() {
   }
 
   const onLost = event => {
+    // Allowed, so the browser will also fire webglcontextrestored later.
     event.preventDefault()
     lost = true
+    stopClock(performance.now())
     cancelAnimationFrame(raf)
+    raf = 0
+    release()
   }
 
   const onRestored = () => {
+    if (destroyed) {
+      return
+    }
+
     lost = false
+    // Rebuild GL state and repaint at the current size, in the current palette.
+    sync()
     build()
     resize()
     play()
@@ -488,19 +590,39 @@ function createStage() {
   play()
 
   return {
-    // Mode or accent changed: read the colours again.
+    // Mode or accent changed: read the colours again and repaint the still, or
+    // just remember them until the context comes back.
     refresh() {
-      palette = readPalette()
-      draw(performance.now())
+      if (destroyed) {
+        return
+      }
+
+      sync()
+
+      // Draw now only if a frame could be shown; a hidden window or a lost
+      // context will pick the new palette up through play()/onRestored().
+      if (!lost && !document.hidden) {
+        draw(performance.now())
+      }
     },
     destroy() {
+      if (destroyed) {
+        return
+      }
+
+      destroyed = true
+      stopClock(performance.now())
       cancelAnimationFrame(raf)
+      raf = 0
       window.removeEventListener('resize', resize)
       window.removeEventListener('pointermove', onPointer)
       document.removeEventListener('visibilitychange', play)
       motion.removeEventListener('change', play)
       canvas.removeEventListener('webglcontextlost', onLost)
       canvas.removeEventListener('webglcontextrestored', onRestored)
+      release()
+      // Ask the browser to drop the context, then detach the canvas. Listeners are
+      // already off, so the induced context-loss event has nowhere to land.
       gl.getExtension('WEBGL_lose_context')?.loseContext()
       canvas.remove()
     }
@@ -512,16 +634,37 @@ function auroraBackdrop() {
   const root = document.documentElement
   let stage = null
   let pending = 0
+  let disposed = false
+
+  const canvases = () => [...document.querySelectorAll('canvas[data-borealis-scene]')]
+
+  // Remove any scene canvas this stage does not own. Covers a previous run that
+  // was torn down while the page was still loading, or a disabled/re-enabled
+  // plugin leaving a stale node behind; repeated cleanup is safe.
+  const sweep = keep => {
+    for (const canvas of canvases()) {
+      if (canvas !== keep) {
+        canvas.remove()
+      }
+    }
+  }
 
   const sync = () => {
     pending = 0
+
+    if (disposed) {
+      return
+    }
+
     const active = isBorealis(root.dataset.hermesTheme ?? '')
 
     if (active && !stage) {
+      sweep(null)
       stage = createStage()
     } else if (!active && stage) {
       stage.destroy()
       stage = null
+      sweep(null)
     } else if (stage) {
       stage.refresh()
     }
@@ -530,16 +673,40 @@ function auroraBackdrop() {
   // Theme, mode (the `dark` class) and accent (inline seed vars) all land on <html>.
   // Coalesce bursts of attribute writes into one read per frame.
   const observer = new MutationObserver(() => {
-    pending ||= requestAnimationFrame(sync)
+    if (!disposed && !pending) {
+      pending = requestAnimationFrame(sync)
+    }
   })
-  observer.observe(root, { attributes: true, attributeFilter: ['data-hermes-theme', 'class', 'style'] })
-  sync()
+
+  const start = () => {
+    if (disposed) {
+      return
+    }
+
+    observer.observe(root, { attributes: true, attributeFilter: ['data-hermes-theme', 'class', 'style'] })
+    sync()
+  }
+
+  // createStage() needs a body to mount the canvas and read colours from.
+  if (document.body) {
+    start()
+  } else {
+    document.addEventListener('DOMContentLoaded', start, { once: true })
+  }
 
   return () => {
+    if (disposed) {
+      return
+    }
+
+    disposed = true
     observer.disconnect()
+    document.removeEventListener('DOMContentLoaded', start)
     cancelAnimationFrame(pending)
+    pending = 0
     stage?.destroy()
     stage = null
+    sweep(null)
   }
 }
 
